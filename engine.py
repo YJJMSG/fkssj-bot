@@ -1,0 +1,411 @@
+# -*- coding: utf-8 -*-
+"""挂机引擎：截图识别 + 模拟点击，在后台线程里按模块轮流执行。"""
+import collections
+import datetime
+import json
+import os
+import random
+import sys
+import threading
+import time
+import traceback
+
+from modules import MODULES, HANDLERS, precheck
+
+
+class StopRequested(Exception):
+    pass
+
+
+def in_hours(spec):
+    spec = (spec or "").strip()
+    if not spec or spec == "全天":
+        return True
+    now = datetime.datetime.now()
+    cur = now.hour * 60 + now.minute
+    for part in spec.replace("，", ",").replace("\n", ",").split(","):
+        part = part.strip().replace("：", ":")
+        if "-" not in part:
+            continue
+        try:
+            a, b = part.split("-")
+            ah, am = map(int, a.split(":"))
+            bh, bm = map(int, b.split(":"))
+        except ValueError:
+            continue
+        s, e = ah * 60 + am, bh * 60 + bm
+        if (s <= e and s <= cur < e) or (s > e and (cur >= s or cur < e)):
+            return True
+    return False
+
+
+def bring_to_front(win):
+    """把窗口放到最前面（绕过 Windows 的前台锁）。"""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            u = ctypes.windll.user32
+            hwnd = win._hWnd
+            u.keybd_event(0x12, 0, 0, 0)          # 按下 Alt，解除前台锁
+            u.ShowWindow(hwnd, 9)                 # SW_RESTORE
+            u.SetForegroundWindow(hwnd)
+            u.BringWindowToTop(hwnd)
+            u.keybd_event(0x12, 0, 2, 0)          # 松开 Alt
+        else:
+            win.activate()
+    except Exception:
+        try:
+            win.minimize(); time.sleep(0.3); win.restore()
+        except Exception:
+            pass
+    time.sleep(0.8)
+
+
+class Ctx:
+    """给模块用的工具箱：找图、点击、输入、等待。"""
+
+    def __init__(self, engine, config):
+        import cv2
+        import mss
+        import numpy as np
+        import pyautogui
+        import pygetwindow as gw
+        self.cv2, self.np, self.pg, self.gw = cv2, np, pyautogui, gw
+        pyautogui.FAILSAFE = True
+        pyautogui.PAUSE = 0.05
+        self.sct = mss.mss()
+        self.engine = engine
+        s = config["modules"]["settings"]
+        self.settings = s
+        self.keyword = s.get("window_keyword") or "小游戏"
+        self.offset = int(s.get("click_offset", 6))
+        self.threshold = int(s.get("threshold", 85)) / 100
+        self.win = None
+        self._tpl = {}
+        self._missing = set()
+        self.state = engine.state
+
+    # --- 基础 ---
+    def log(self, msg, level="info"):
+        self.engine.log(msg, level)
+
+    def check(self):
+        if self.engine.stop_evt.is_set():
+            raise StopRequested
+
+    def sleep(self, sec):
+        if self.engine.stop_evt.wait(sec):
+            raise StopRequested
+
+    def save_state(self):
+        self.engine.save_state()
+
+    # --- 窗口与截图 ---
+    def find_window(self):
+        wins = [w for w in self.gw.getWindowsWithTitle(self.keyword)
+                if w.width > 200 and w.height > 200 and not w.isMinimized]
+        win = max(wins, key=lambda w: w.width * w.height) if wins else None
+        if win is None:
+            self._activated = False      # 窗口重新出现时再切到最前面
+        if win is not None and not getattr(self, "_activated", False):
+            bring_to_front(win)
+            self._activated = True
+        self.win = win
+        return self.win
+
+    def ensure_front(self):
+        """游戏窗口被别的窗口挡住时，重新切到最前面。"""
+        if self.win is None or sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            if ctypes.windll.user32.GetForegroundWindow() != self.win._hWnd:
+                bring_to_front(self.win)
+        except Exception:
+            pass
+
+    def screen(self):
+        w = self.win
+        img = self.np.array(self.sct.grab({"left": w.left, "top": w.top, "width": w.width, "height": w.height}))
+        return self.cv2.cvtColor(img, self.cv2.COLOR_BGRA2BGR)
+
+    def template(self, name):
+        if name in self._tpl:
+            return self._tpl[name]
+        path = os.path.join(self.engine.base, "templates", name)
+        img = None
+        if os.path.exists(path):
+            img = self.cv2.imdecode(self.np.fromfile(path, dtype=self.np.uint8), self.cv2.IMREAD_COLOR)
+        if img is None and name not in self._missing:
+            self._missing.add(name)
+            self.log(f"缺少模板 {name}，相关步骤会跳过", "warn")
+        self._tpl[name] = img
+        return img
+
+    # --- 识别与操作 ---
+    def find(self, name, timeout=0, threshold=None):
+        tpl = self.template(name)
+        if tpl is None or self.win is None:
+            return None
+        th = threshold or self.threshold
+        end = time.time() + timeout
+        while True:
+            self.check()
+            scr = self.screen()
+            h, w = tpl.shape[:2]
+            if h <= scr.shape[0] and w <= scr.shape[1]:
+                res = self.cv2.matchTemplate(scr, tpl, self.cv2.TM_CCOEFF_NORMED)
+                _, val, _, loc = self.cv2.minMaxLoc(res)
+                if val >= th:
+                    return self.win.left + loc[0] + w // 2, self.win.top + loc[1] + h // 2
+            if time.time() >= end:
+                return None
+            self.sleep(0.4)
+
+    def find_all(self, name, threshold=None, min_dist=40, limit=8):
+        """返回模板在画面里所有匹配位置（屏幕坐标），按匹配度从高到低。"""
+        tpl = self.template(name)
+        if tpl is None or self.win is None:
+            return []
+        th = threshold or self.threshold
+        res = self.cv2.matchTemplate(self.screen(), tpl, self.cv2.TM_CCOEFF_NORMED)
+        ys, xs = self.np.where(res >= th)
+        cand = sorted(zip(res[ys, xs], xs, ys), reverse=True)
+        h, w = tpl.shape[:2]
+        out = []
+        for v, x, y in cand:
+            if all(abs(x - ox) > min_dist or abs(y - oy) > min_dist for ox, oy in out):
+                out.append((x, y))
+                if len(out) >= limit:
+                    break
+        return [(self.win.left + x + w // 2, self.win.top + y + h // 2) for x, y in out]
+
+    def score(self, name):
+        """当前画面里模板的最高匹配度（调试用）。"""
+        tpl = self.template(name)
+        if tpl is None or self.win is None:
+            return 0.0
+        scr = self.screen()
+        res = self.cv2.matchTemplate(scr, tpl, self.cv2.TM_CCOEFF_NORMED)
+        return float(self.cv2.minMaxLoc(res)[1])
+
+    def save_debug(self, tag):
+        """把当前游戏画面存到 debug 文件夹，方便排查识别问题。"""
+        try:
+            d = os.path.join(self.engine.base, "debug")
+            os.makedirs(d, exist_ok=True)
+            path = os.path.join(d, f"{tag}_{time.strftime('%H%M%S')}.png")
+            self.cv2.imencode(".png", self.screen())[1].tofile(path)
+            return path
+        except Exception:
+            return None
+
+    def click(self, x, y):
+        self.check()
+        x += random.randint(-self.offset, self.offset)
+        y += random.randint(-self.offset, self.offset)
+        self.pg.moveTo(x, y, duration=random.uniform(0.08, 0.25))
+        time.sleep(random.uniform(0.03, 0.1))
+        self.pg.click()
+
+    def tap(self, name, timeout=2, after=0.8, threshold=None):
+        pt = self.find(name, timeout, threshold)
+        if not pt:
+            return False
+        self.click(*pt)
+        self.sleep(after + random.uniform(0, 0.4))
+        return True
+
+    # --- 以游戏窗口左上角为原点的坐标（截图像素） ---
+    def to_screen(self, x, y):
+        return self.win.left + int(x), self.win.top + int(y)
+
+    def click_at(self, x, y, after=0.8):
+        """点击窗口内的相对位置。"""
+        self.click(*self.to_screen(x, y))
+        self.sleep(after)
+
+    def drag(self, points, step_time=0.12, after=0.8):
+        """按住鼠标沿 points（窗口相对坐标）连续移动后松开，用于拖地图、拖镰刀/种子。"""
+        self.check()
+        sx, sy = self.to_screen(*points[0])
+        self.pg.moveTo(sx, sy, duration=0.1)
+        self.pg.mouseDown()
+        try:
+            time.sleep(0.15)
+            for p in points[1:]:
+                self.check()
+                x, y = self.to_screen(*p)
+                self.pg.moveTo(x, y, duration=step_time)
+            time.sleep(0.1)
+        finally:
+            self.pg.mouseUp()
+        self.sleep(after)
+
+    def pan(self, start, end, steps=8, after=1.2):
+        """慢慢拖动地图并在终点停一下再松手，避免惯性把地图甩太远。"""
+        (x1, y1), (x2, y2) = start, end
+        pts = [(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps) for i in range(steps + 1)]
+        self.check()
+        sx, sy = self.to_screen(*pts[0])
+        self.pg.moveTo(sx, sy, duration=0.1)
+        self.pg.mouseDown()
+        try:
+            time.sleep(0.2)
+            for p in pts[1:]:
+                x, y = self.to_screen(*p)
+                self.pg.moveTo(x, y, duration=0.08)
+            time.sleep(0.5)          # 停住，消掉惯性
+        finally:
+            self.pg.mouseUp()
+        self.sleep(after)
+
+    def drag_from(self, start_xy, points, step_time=0.12, after=0.8):
+        """从屏幕坐标 start_xy（比如找到的镰刀）开始拖动，经过窗口相对坐标 points。"""
+        wx, wy = start_xy[0] - self.win.left, start_xy[1] - self.win.top
+        self.drag([(wx, wy)] + list(points), step_time, after)
+
+    def type_text(self, text):
+        self.check()
+        self.pg.write(text, interval=0.05)
+        self.sleep(0.3)
+
+    def close_popups(self, limit=5):
+        for _ in range(limit):
+            if not self.tap("close.png", timeout=0, after=0.5):
+                break
+
+    def go_home(self):
+        if not self.tap("home.png", timeout=1):
+            self.close_popups()
+
+
+class Engine:
+    def __init__(self, base):
+        self.base = base
+        self.state_path = os.path.join(base, "state.json")
+        self.logs = collections.deque(maxlen=800)
+        self.seq = 0
+        self.lock = threading.Lock()
+        self.thread = None
+        self.stop_evt = threading.Event()
+        self.running = False
+        self.current = "未启动"
+        self.started_at = None
+        self.stats = collections.Counter()
+        self.last_run = {}
+        self.state = self._load_state()
+
+    def _load_state(self):
+        try:
+            with open(self.state_path, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def save_state(self):
+        with open(self.state_path, "w", encoding="utf-8") as f:
+            json.dump(self.state, f, ensure_ascii=False, indent=2)
+
+    def log(self, msg, level="info"):
+        with self.lock:
+            self.seq += 1
+            self.logs.append({"id": self.seq, "t": time.strftime("%H:%M:%S"), "level": level, "msg": msg})
+        print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+    def logs_after(self, after):
+        with self.lock:
+            return [l for l in self.logs if l["id"] > after]
+
+    def status(self):
+        return {"running": self.running, "current": self.current,
+                "started_at": self.started_at, "stats": dict(self.stats)}
+
+    def start(self, config):
+        if self.running:
+            return False, "已经在运行"
+        try:
+            import cv2, mss, numpy, pyautogui, pygetwindow  # noqa: F401
+        except ImportError as e:
+            return False, f"缺少依赖：{e.name}，请先运行 pip install -r requirements.txt"
+        if sys.platform != "win32":
+            self.log("提示：窗口识别依赖 pygetwindow，目前只在 Windows 上完整支持", "warn")
+        self.stop_evt.clear()
+        self.running = True
+        self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.thread = threading.Thread(target=self._run, args=(config,), daemon=True)
+        self.thread.start()
+        return True, "已启动"
+
+    def stop(self):
+        if not self.running:
+            return False, "没有在运行"
+        self.stop_evt.set()
+        return True, "正在停止…"
+
+    def _run(self, config):
+        try:
+            self._loop(config)
+        except StopRequested:
+            pass
+        except Exception as e:
+            name = type(e).__name__
+            if name == "FailSafeException":
+                self.log("鼠标移到了屏幕左上角，紧急停止", "warn")
+            else:
+                self.log(f"引擎异常：{e}", "error")
+                traceback.print_exc()
+        finally:
+            self.running = False
+            self.current = "已停止"
+            self.log("挂机已停止")
+
+    def _loop(self, config):
+        ctx = Ctx(self, config)
+        mods = config["modules"]
+        settings = mods["settings"]
+        active = [m for m in MODULES if m["status"] == "ready" and mods.get(m["id"], {}).get("enabled")]
+        self.log(f"启动挂机，启用模块：{'、'.join(m['name'] for m in active) or '无'}")
+        warned_window = False
+        while not self.stop_evt.is_set():
+            if not in_hours(settings.get("hours")):
+                self.current = "不在托管时间，等待中"
+                ctx.sleep(30)
+                continue
+            if not ctx.find_window():
+                if not warned_window:
+                    self.log(f"找不到标题含「{ctx.keyword}」的窗口，请打开游戏且不要最小化", "warn")
+                    warned_window = True
+                self.current = "等待游戏窗口"
+                ctx.sleep(5)
+                continue
+            warned_window = False
+            try:
+                if precheck(ctx):
+                    self.current = "账号在其他设备登录，等待中"
+                    ctx.sleep(30)
+                    continue
+            except StopRequested:
+                raise
+            except Exception as e:
+                self.log(f"检查登录状态出错：{e}", "warn")
+            for m in active:
+                ctx.ensure_front()
+                mc = mods[m["id"]]
+                interval = float(mc.get("interval", m.get("interval", 10))) * 60
+                if time.time() - self.last_run.get(m["id"], 0) < interval:
+                    continue
+                self.current = m["name"]
+                try:
+                    HANDLERS[m["handler"]](ctx, mc)
+                    self.stats[m["name"]] += 1
+                except StopRequested:
+                    raise
+                except Exception as e:
+                    if type(e).__name__ == "FailSafeException":
+                        raise
+                    self.log(f"{m['name']} 出错：{e}", "error")
+                    ctx.go_home()
+                self.last_run[m["id"]] = time.time()
+            self.current = "空闲，等待下一轮"
+            ctx.sleep(float(settings.get("loop_delay", 3)) + random.uniform(0, 1.5))

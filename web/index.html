@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>水世界 · 挂机控制台</title>
+<style>
+:root{
+  --bg:#0b1a24; --panel:#11252f; --panel2:#163140; --line:#22414f;
+  --text:#dce9ee; --mute:#88a3ae; --accent:#3cc6b4; --accent2:#f2b84b;
+  --danger:#ef6b5e; --ok:#5fd08a; --radius:12px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(1200px 600px at 80% -10%,#123447 0,var(--bg) 60%);color:var(--text);
+  font:14px/1.55 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;min-height:100vh}
+button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--panel2);color:var(--text);
+  border-radius:8px;padding:7px 14px;transition:.15s}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#06221e;font-weight:600}
+button.danger{background:transparent;border-color:var(--danger);color:var(--danger)}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select,textarea{font:inherit;background:#0c1e27;color:var(--text);border:1px solid var(--line);
+  border-radius:8px;padding:6px 10px;width:100%}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent)}
+.layout{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+aside{background:rgba(8,20,28,.85);border-right:1px solid var(--line);padding:18px 12px;position:sticky;top:0;height:100vh;overflow:auto}
+.brand{font-size:17px;font-weight:700;padding:4px 10px 16px;letter-spacing:.5px}
+.brand small{display:block;font-weight:400;color:var(--mute);font-size:12px}
+.nav a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;color:var(--mute);
+  text-decoration:none;margin-bottom:2px;cursor:pointer}
+.nav a:hover{background:var(--panel);color:var(--text)}
+.nav a.on{background:var(--panel2);color:var(--text);box-shadow:inset 3px 0 0 var(--accent)}
+.nav .cnt{margin-left:auto;font-size:11px;color:var(--mute)}
+.nav hr{border:0;border-top:1px solid var(--line);margin:10px 4px}
+main{padding:22px 28px 60px;max-width:1100px}
+.topbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:20px}
+.topbar h1{font-size:20px;margin:0 auto 0 0}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:99px;font-size:12px;
+  background:var(--panel2);border:1px solid var(--line)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mute)}
+.dot.run{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:14px}
+.card-h{display:flex;align-items:center;gap:12px;padding:14px 16px;cursor:pointer;user-select:none}
+.card-h .t{font-weight:600}
+.card-h .d{color:var(--mute);font-size:12.5px}
+.card-h .grow{flex:1;min-width:0}
+.card-b{padding:4px 16px 16px;border-top:1px solid var(--line);display:none}
+.card.open .card-b{display:block}
+.chev{color:var(--mute);transition:.2s}
+.card.open .chev{transform:rotate(90deg)}
+.badge{font-size:11px;padding:2px 8px;border-radius:99px;white-space:nowrap}
+.badge.ready{background:rgba(95,208,138,.15);color:var(--ok)}
+.badge.todo{background:rgba(242,184,75,.13);color:var(--accent2)}
+.badge.warn{background:rgba(239,107,94,.14);color:var(--danger)}
+.switch{position:relative;width:42px;height:24px;flex:none}
+.switch input{display:none}
+.switch span{position:absolute;inset:0;background:#29434f;border-radius:99px;transition:.2s}
+.switch span:before{content:"";position:absolute;width:18px;height:18px;left:3px;top:3px;background:#cfe0e6;border-radius:50%;transition:.2s}
+.switch input:checked+span{background:var(--accent)}
+.switch input:checked+span:before{transform:translateX(18px);background:#fff}
+.switch input:disabled+span{opacity:.4}
+.fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px 20px;margin-top:12px}
+.field label.l{display:block;font-size:12.5px;color:var(--mute);margin-bottom:5px}
+.field .hint{font-size:11.5px;color:var(--mute);margin-top:4px}
+.field.wide{grid-column:1/-1}
+.row{display:flex;align-items:center;gap:10px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{padding:4px 11px;border-radius:99px;border:1px solid var(--line);background:#0c1e27;font-size:12.5px;cursor:pointer}
+.chip.on{border-color:var(--accent);background:rgba(60,198,180,.15);color:#bff3ea}
+.order li{display:flex;align-items:center;gap:8px;padding:5px 8px;background:#0c1e27;border:1px solid var(--line);
+  border-radius:7px;margin-bottom:5px}
+.order{list-style:none;padding:0;margin:0}
+.order li b{width:20px;color:var(--mute);font-weight:400}
+.order li span{flex:1}
+.order button{padding:1px 8px}
+.tpl-need{font-size:12px;color:var(--mute);margin-top:12px}
+.tpl-need code{padding:1px 6px;border-radius:5px;margin:2px;display:inline-block;background:#0c1e27}
+.tpl-need code.ok{color:var(--ok)} .tpl-need code.no{color:var(--danger)}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+.stat{background:var(--panel2);border-radius:10px;padding:10px 14px}
+.stat .n{font-size:22px;font-weight:700}
+.stat .k{font-size:12px;color:var(--mute)}
+.log{height:340px;overflow:auto;font:12.5px/1.6 Consolas,"Microsoft YaHei",monospace;background:#081620;
+  border-radius:10px;padding:10px 12px}
+.log .warn{color:var(--accent2)} .log .error{color:var(--danger)}
+.log .tm{color:#57737f;margin-right:8px}
+.grabwrap{position:relative;display:inline-block;max-width:100%;border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:crosshair}
+.grabwrap img{display:block;max-width:100%;user-select:none;-webkit-user-drag:none}
+.sel{position:absolute;border:2px solid var(--accent2);background:rgba(242,184,75,.15);pointer-events:none;display:none}
+.tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+.tpl{background:var(--panel2);border-radius:9px;padding:8px;font-size:12px;text-align:center}
+.tpl img{max-width:100%;max-height:60px;display:block;margin:4px auto 6px;background:#081620}
+.tpl.missing{opacity:.6;border:1px dashed var(--danger)}
+.toast{position:fixed;right:22px;bottom:22px;background:var(--panel2);border:1px solid var(--accent);padding:10px 16px;
+  border-radius:10px;opacity:0;transform:translateY(10px);transition:.25s;pointer-events:none;max-width:360px}
+.toast.show{opacity:1;transform:none}
+.toast.bad{border-color:var(--danger)}
+.muted{color:var(--mute)}
+.section-title{font-size:13px;color:var(--mute);margin:22px 0 10px}
+@media(max-width:760px){.layout{grid-template-columns:1fr}aside{position:static;height:auto}}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside>
+    <div class="brand">🌊 水世界控制台<small>本地截图识别 · 模拟点击</small></div>
+    <nav class="nav" id="nav"></nav>
+  </aside>
+  <main>
+    <div class="topbar">
+      <h1 id="title">总览</h1>
+      <span class="pill"><span class="dot" id="dot"></span><span id="stateText">未启动</span></span>
+      <button class="primary" id="btnStart">▶ 启动</button>
+      <button class="danger" id="btnStop">■ 停止</button>
+      <button id="btnSave">保存配置</button>
+    </div>
+    <div id="view"></div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+<input type="file" id="importFile" accept=".json" hidden>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = async (path, body) => {
+  const r = await fetch(path, body === undefined ? {} :
+    {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  return r.json();
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let schema, config, tplStatus = {have:[], need:[]}, page = 'home', dirty = false, logSeq = 0, logBuf = [];
+
+function toast(msg, ok = true){
+  const t = $('#toast'); t.textContent = msg; t.className = 'toast show' + (ok ? '' : ' bad');
+  clearTimeout(t._h); t._h = setTimeout(() => t.className = 'toast', 2600);
+}
+function markDirty(){ dirty = true; $('#btnSave').textContent = '保存配置 •'; }
+
+/* ---------------- 导航 ---------------- */
+function renderNav(){
+  const items = [{id:'home', name:'总览', icon:'🧭'}, ...schema.groups, {id:'templates', name:'模板工具', icon:'🖼️'}];
+  $('#nav').innerHTML = items.map((g, i) => {
+    const mods = schema.modules.filter(m => m.group === g.id && m.status !== 'config');
+    const on = mods.filter(m => config.modules[m.id]?.enabled).length;
+    const sep = (g.id === 'templates') ? '<hr>' : '';
+    return `${sep}<a data-p="${g.id}" class="${page===g.id?'on':''}">${g.icon} ${esc(g.name)}
+      ${mods.length ? `<span class="cnt">${on}/${mods.length}</span>` : ''}</a>`;
+  }).join('');
+  document.querySelectorAll('#nav a').forEach(a => a.onclick = () => go(a.dataset.p));
+}
+function go(p){ page = p; renderNav(); render(); }
+
+/* ---------------- 字段渲染 ---------------- */
+function fieldHTML(m, f){
+  const v = config.modules[m.id][f.key];
+  const id = `${m.id}.${f.key}`;
+  const hint = f.hint ? `<div class="hint">${esc(f.hint)}</div>` : '';
+  let input = '';
+  switch (f.type){
+    case 'switch':
+      input = `<div class="row"><label class="switch"><input type="checkbox" data-f="${id}" ${v?'checked':''}><span></span></label>
+        <span>${esc(f.label)}</span></div>`;
+      return `<div class="field">${input}${hint}</div>`;
+    case 'number':
+      input = `<input type="number" data-f="${id}" value="${esc(v)}" min="${f.min}" max="${f.max}">`; break;
+    case 'text':
+      input = `<input type="text" data-f="${id}" value="${esc(v)}">`; break;
+    case 'textarea':
+      input = `<textarea data-f="${id}" rows="${f.rows||4}">${esc(v)}</textarea>`; break;
+    case 'select':
+      input = `<select data-f="${id}">${f.options.map(o => `<option ${o===v?'selected':''}>${esc(o)}</option>`).join('')}</select>`; break;
+    case 'multi':
+      input = `<div class="chips" data-multi="${id}">${f.options.map(o =>
+        `<span class="chip ${(v||[]).includes(o)?'on':''}" data-o="${esc(o)}">${esc(o)}</span>`).join('')}</div>`; break;
+    case 'order':
+      input = `<ul class="order" data-order="${id}">${(v||[]).map((o,i) =>
+        `<li><b>${i+1}</b><span>${esc(o)}</span><button data-up="${i}">↑</button><button data-down="${i}">↓</button></li>`).join('')}</ul>`; break;
+  }
+  const wide = ['textarea','multi','order'].includes(f.type) ? ' wide' : '';
+  return `<div class="field${wide}"><label class="l">${esc(f.label)}</label>${input}${hint}</div>`;
+}
+
+function moduleCard(m){
+  const c = config.modules[m.id];
+  const need = m.templates || [];
+  const missing = need.filter(t => !tplStatus.have.includes(t));
+  let badge = '';
+  if (m.status === 'ready') badge = missing.length ? `<span class="badge warn">缺 ${missing.length} 个模板</span>` : '<span class="badge ready">可用</span>';
+  else if (m.status === 'todo') badge = '<span class="badge todo">待开发</span>';
+  const toggle = m.status === 'config' ? '' :
+    `<label class="switch" onclick="event.stopPropagation()"><input type="checkbox" data-f="${m.id}.enabled" ${c.enabled?'checked':''}><span></span></label>`;
+  const interval = m.interval !== undefined ? fieldHTML(m, {key:'interval', type:'number', label:'执行间隔（分钟）', min:1, max:1440}) : '';
+  const tplInfo = need.length ? `<div class="tpl-need">需要的模板：${need.map(t =>
+    `<code class="${tplStatus.have.includes(t)?'ok':'no'}">${t}</code>`).join('')}</div>` : '';
+  const todoNote = m.status === 'todo' ? '<div class="hint" style="margin-top:10px">⚠️ 这个模块目前只有配置界面，执行逻辑还没写。可以先把配置存好，实现后直接生效。</div>' : '';
+  return `<div class="card ${m.status==='config'?'open':''}" data-card="${m.id}">
+    <div class="card-h">${toggle}
+      <div class="grow"><div class="t">${esc(m.name)}</div><div class="d">${esc(m.desc||'')}</div></div>
+      ${badge}<span class="chev">▶</span></div>
+    <div class="card-b"><div class="fields">${interval}${(m.fields||[]).map(f => fieldHTML(m, f)).join('')}</div>${tplInfo}${todoNote}</div>
+  </div>`;
+}
+
+function bindFields(root){
+  root.querySelectorAll('.card-h').forEach(h => h.onclick = () => h.parentElement.classList.toggle('open'));
+  root.querySelectorAll('[data-f]').forEach(el => {
+    const [mid, key] = el.dataset.f.split('.');
+    el.onchange = () => {
+      let v = el.type === 'checkbox' ? el.checked : el.value;
+      if (el.type === 'number') v = Number(v);
+      config.modules[mid][key] = v; markDirty();
+      if (key === 'enabled') renderNav();
+    };
+  });
+  root.querySelectorAll('[data-multi]').forEach(box => {
+    const [mid, key] = box.dataset.multi.split('.');
+    box.querySelectorAll('.chip').forEach(ch => ch.onclick = () => {
+      const arr = config.modules[mid][key] = [...(config.modules[mid][key] || [])];
+      const o = ch.dataset.o, i = arr.indexOf(o);
+      i >= 0 ? arr.splice(i, 1) : arr.push(o);
+      ch.classList.toggle('on'); markDirty();
+    });
+  });
+  root.querySelectorAll('[data-order]').forEach(ul => {
+    const [mid, key] = ul.dataset.order.split('.');
+    ul.onclick = e => {
+      const b = e.target.closest('button'); if (!b) return;
+      const arr = config.modules[mid][key]; const i = Number(b.dataset.up ?? b.dataset.down);
+      const j = b.dataset.up !== undefined ? i - 1 : i + 1;
+      if (j < 0 || j >= arr.length) return;
+      [arr[i], arr[j]] = [arr[j], arr[i]]; markDirty(); render(true);
+    };
+  });
+}
+
+/* ---------------- 页面 ---------------- */
+function render(keepOpen){
+  const open = keepOpen ? [...document.querySelectorAll('.card.open')].map(c => c.dataset.card) : null;
+  const v = $('#view');
+  if (page === 'home') return renderHome();
+  if (page === 'templates') return renderTemplates();
+  const g = schema.groups.find(g => g.id === page);
+  $('#title').textContent = g.name;
+  const mods = schema.modules.filter(m => m.group === page);
+  v.innerHTML = `<div class="row" style="margin-bottom:12px">
+      <button id="expAll">全部展开</button><button id="colAll">全部收起</button>
+      ${page==='welfare'?'<button id="resetRedeem" style="margin-left:auto">清空兑换记录</button>':''}</div>`
+    + mods.map(moduleCard).join('');
+  bindFields(v);
+  if (open) open.forEach(id => v.querySelector(`[data-card="${id}"]`)?.classList.add('open'));
+  $('#expAll').onclick = () => v.querySelectorAll('.card').forEach(c => c.classList.add('open'));
+  $('#colAll').onclick = () => v.querySelectorAll('.card').forEach(c => c.classList.remove('open'));
+  const rr = $('#resetRedeem');
+  if (rr) rr.onclick = async () => { const r = await api('/api/state/reset-redeem', {}); toast(r.msg, r.ok); };
+}
+
+function renderHome(){
+  $('#title').textContent = '总览';
+  const ready = schema.modules.filter(m => m.status === 'ready');
+  const todo = schema.modules.filter(m => m.status === 'todo');
+  const enabled = ready.filter(m => config.modules[m.id].enabled);
+  $('#view').innerHTML = `
+    <div class="card open"><div class="card-b" style="display:block;border:0;padding-top:16px">
+      <div class="stats" id="stats"></div>
+      <div class="section-title">当前：<span id="cur">-</span></div>
+      <div class="muted" style="font-size:12.5px">已实现 ${ready.length} 个模块，已启用 ${enabled.length} 个；待开发 ${todo.length} 个。
+        修改配置流程：停止 → 修改 → 保存 → 启动。鼠标甩到屏幕左上角可紧急停止。</div>
+    </div></div>
+    <div class="row" style="margin:6px 0 10px"><div class="section-title" style="margin:0">运行日志</div>
+      <button id="clearLog" style="margin-left:auto;padding:3px 10px">清屏</button>
+      <button id="btnExport" style="padding:3px 10px">导出配置</button>
+      <button id="btnImport" style="padding:3px 10px">导入配置</button></div>
+    <div class="log" id="log"></div>`;
+  paintLogs(true); refreshStatus();
+  $('#clearLog').onclick = () => { logBuf = []; paintLogs(true); };
+  $('#btnExport').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(config, null, 2)], {type:'application/json'}));
+    a.download = 'water-world-config.json'; a.click();
+  };
+  $('#btnImport').onclick = () => $('#importFile').click();
+}
+
+function renderTemplates(){
+  $('#title').textContent = '模板工具';
+  const all = [...new Set([...tplStatus.need, ...tplStatus.have])];
+  $('#view').innerHTML = `
+    <div class="card open"><div class="card-b" style="display:block;border:0;padding-top:16px">
+      <div class="muted" style="margin-bottom:10px">① 把游戏调到有目标按钮的界面 → ② 点「截取游戏窗口」→ ③ 在截图上拖框选中按钮 → ④ 选模板名并保存。
+        框得紧一点、只包含按钮本身，识别更准。</div>
+      <div class="row" style="flex-wrap:wrap;margin-bottom:12px">
+        <button class="primary" id="grabBtn">📷 截取游戏窗口</button>
+        <select id="tplName" style="width:220px">${tplStatus.need.map(n => `<option>${n}</option>`).join('')}<option value="__custom">自定义名称…</option></select>
+        <input id="tplCustom" placeholder="例如 my_button.png" style="width:200px;display:none">
+        <button id="saveTpl" disabled>保存框选为模板</button>
+        <span class="muted" id="selInfo"></span>
+      </div>
+      <div class="grabwrap" id="grabWrap" style="display:none"><img id="grabImg" draggable="false"><div class="sel" id="sel"></div></div>
+    </div></div>
+    <div class="section-title">模板列表（红框 = 缺少）</div>
+    <div class="tpl-grid">${all.map(n => {
+      const has = tplStatus.have.includes(n);
+      return `<div class="tpl ${has?'':'missing'}">${has ? `<img src="/api/template/${encodeURIComponent(n)}?t=${Date.now()}">` : '<div style="height:60px;line-height:60px">缺少</div>'}
+        <div>${esc(n)}</div>${has ? `<button data-del="${esc(n)}" style="padding:1px 8px;margin-top:4px;font-size:12px">删除</button>` : ''}</div>`;
+    }).join('')}</div>`;
+
+  const img = $('#grabImg'), wrap = $('#grabWrap'), sel = $('#sel');
+  let start = null, box = null;
+  const nameSel = $('#tplName');
+  nameSel.onchange = () => $('#tplCustom').style.display = nameSel.value === '__custom' ? '' : 'none';
+  $('#grabBtn').onclick = async () => {
+    const r = await api('/api/grab', {});
+    if (!r.ok) return toast(r.msg, false);
+    img.src = '/api/grab.png?t=' + Date.now(); wrap.style.display = 'inline-block'; sel.style.display = 'none'; box = null;
+    $('#saveTpl').disabled = true; $('#selInfo').textContent = '';
+  };
+  const pos = e => { const r = img.getBoundingClientRect(); return [Math.max(0, Math.min(e.clientX - r.left, r.width)), Math.max(0, Math.min(e.clientY - r.top, r.height))]; };
+  wrap.onmousedown = e => { e.preventDefault(); start = pos(e); sel.style.display = 'block'; };
+  window.onmousemove = e => {
+    if (!start) return; const [x, y] = pos(e);
+    const l = Math.min(x, start[0]), t = Math.min(y, start[1]), w = Math.abs(x - start[0]), h = Math.abs(y - start[1]);
+    Object.assign(sel.style, {left:l+'px', top:t+'px', width:w+'px', height:h+'px'});
+    const k = img.naturalWidth / img.getBoundingClientRect().width;
+    box = {x:Math.round(l*k), y:Math.round(t*k), w:Math.round(w*k), h:Math.round(h*k)};
+    $('#selInfo').textContent = `${box.w} × ${box.h}`; $('#saveTpl').disabled = box.w < 4 || box.h < 4;
+  };
+  window.onmouseup = () => { start = null; };
+  $('#saveTpl').onclick = async () => {
+    const name = nameSel.value === '__custom' ? $('#tplCustom').value.trim() : nameSel.value;
+    const r = await api('/api/template', {name, ...box}); toast(r.msg, r.ok);
+    if (r.ok){ tplStatus = await api('/api/templates'); const keep = img.src; renderTemplates(); $('#grabImg').src = keep; $('#grabWrap').style.display = 'inline-block'; }
+  };
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm(`删除模板 ${b.dataset.del}？`)) return;
+    const r = await api('/api/template/delete', {name:b.dataset.del}); toast(r.msg, r.ok);
+    tplStatus = await api('/api/templates'); renderTemplates();
+  });
+}
+
+/* ---------------- 状态与日志 ---------------- */
+function paintLogs(full){
+  const el = $('#log'); if (!el) return;
+  const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+  el.innerHTML = logBuf.map(l => `<div class="${l.level}"><span class="tm">${l.t}</span>${esc(l.msg)}</div>`).join('');
+  if (atBottom || full) el.scrollTop = el.scrollHeight;
+}
+async function refreshStatus(){
+  try{
+    const s = await api('/api/status');
+    $('#dot').className = 'dot' + (s.running ? ' run' : '');
+    $('#stateText').textContent = s.running ? '运行中' : '已停止';
+    $('#btnStart').disabled = s.running; $('#btnStop').disabled = !s.running;
+    if ($('#cur')) $('#cur').textContent = s.current;
+    if ($('#stats')){
+      const ent = Object.entries(s.stats);
+      $('#stats').innerHTML = (ent.length ? ent : [['还没有执行记录', 0]]).map(([k, n]) =>
+        `<div class="stat"><div class="n">${n}</div><div class="k">${esc(k)}</div></div>`).join('')
+        + (s.started_at ? `<div class="stat"><div class="n" style="font-size:14px;padding-top:7px">${s.started_at}</div><div class="k">本次启动时间</div></div>` : '');
+    }
+    const logs = await api('/api/logs?after=' + logSeq);
+    if (logs.length){ logSeq = logs[logs.length-1].id; logBuf.push(...logs); logBuf = logBuf.slice(-800); paintLogs(); }
+  }catch(e){ $('#stateText').textContent = '控制台未连接'; }
+}
+
+/* ---------------- 按钮 ---------------- */
+$('#btnSave').onclick = async () => {
+  const r = await api('/api/config', config); toast(r.msg, r.ok);
+  if (r.ok){ dirty = false; $('#btnSave').textContent = '保存配置'; }
+};
+$('#btnStart').onclick = async () => {
+  if (dirty){ const r = await api('/api/config', config); if (!r.ok) return toast(r.msg, false); dirty = false; $('#btnSave').textContent = '保存配置'; }
+  const r = await api('/api/start', {}); toast(r.msg, r.ok); refreshStatus();
+};
+$('#btnStop').onclick = async () => { const r = await api('/api/stop', {}); toast(r.msg, r.ok); setTimeout(refreshStatus, 500); };
+$('#importFile').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try{
+    const data = JSON.parse(await f.text());
+    for (const [mid, vals] of Object.entries(data.modules || {})) if (config.modules[mid]) Object.assign(config.modules[mid], vals);
+    markDirty(); renderNav(); render(); toast('已导入，记得点「保存配置」');
+  }catch(err){ toast('导入失败：文件格式不对', false); }
+  e.target.value = '';
+};
+window.onbeforeunload = () => dirty ? '有未保存的配置' : undefined;
+
+(async () => {
+  [schema, config, tplStatus] = await Promise.all([api('/api/schema'), api('/api/config'), api('/api/templates')]);
+  renderNav(); render(); refreshStatus(); setInterval(refreshStatus, 1500);
+})();
+</script>
+</body>
+</html>

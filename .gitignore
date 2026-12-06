@@ -1,0 +1,10 @@
+debug/
+__pycache__/
+*.log
+run.log
+state.json
+grab.png
+grab_error.txt
+windows.txt
+stop.flag
+restart.flag
