@@ -202,6 +202,14 @@ def close_popups(ctx, limit=6):
         if ctx.tap("close_x.png", timeout=0, threshold=0.8, after=1.0):
             n += 1
             continue
+        if ctx.find("goto_get.png", threshold=0.8):
+            # 物品说明小窗（带「前往获取」），点弹窗外的空白处收起，绝不点「前往获取」
+            ctx.click_at(12, 420, after=1.0)
+            n += 1
+            continue
+        if ctx.tap("promo_close.png", timeout=0, threshold=0.8, after=1.0):
+            n += 1     # 「超值礼包」之类的付费宣传弹窗：只点右上角 X 关掉
+            continue
         tick = ctx.find("no_more_today.png", threshold=0.8)
         if tick:   # 活动宣传弹窗：勾上「今日不再弹出」再点下方空白处关掉
             ctx.click(tick[0] - 45, tick[1])
