@@ -282,6 +282,25 @@ def ensure_map(ctx):
         if not ctx.tap("back.png", timeout=0, after=1.2):
             break
         close_popups(ctx)
+    leave_world_map(ctx)
+
+
+WORLD_BASE_BTN = (375, 752)   # 世界地图右下角「基地」按钮（窗口相对坐标）
+
+
+def leave_world_map(ctx):
+    """如果停在世界地图（左上角是船只数量图标），点右下角「基地」回到自己的岛。"""
+    for _ in range(2):
+        if not ctx.find("world_ship.png", timeout=0.5, threshold=0.85):
+            return False
+        ctx.log("画面停在世界地图，点「基地」返回")
+        close_popups(ctx)
+        wake_hud(ctx)
+        ctx.click_at(*WORLD_BASE_BTN, after=3)
+        close_popups(ctx)
+    if ctx.find("world_ship.png", timeout=0.5, threshold=0.85):
+        ctx.log(f"没能从世界地图回到基地，截图 {ctx.save_debug('world_stuck')}", "warn")
+    return True
 
 
 def wake_hud(ctx):
