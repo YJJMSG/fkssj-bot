@@ -1,10 +1,14 @@
 {
   "modules": {
     "settings": {
-      "window_keyword": "小游戏",
+      "enabled": true,
       "hours": "全天",
+      "window_keyword": "小游戏",
       "loop_delay": 3,
-      "auto_relogin": true
+      "click_offset": 6,
+      "threshold": 85,
+      "auto_relogin": true,
+      "relogin_delay": 0
     },
     "collect": {
       "enabled": true,
@@ -26,9 +30,145 @@
       ],
       "full_percent": 96
     },
+    "factory": {
+      "enabled": false,
+      "interval": 30,
+      "products": [
+        "耐火砖",
+        "高温合金",
+        "炮弹",
+        "压电陶瓷",
+        "碳纤维",
+        "液态金属"
+      ],
+      "fill_missing": true
+    },
+    "workshop": {
+      "enabled": false,
+      "interval": 30,
+      "auto_chain": true,
+      "keep_slots": 1
+    },
+    "fishpond": {
+      "enabled": false,
+      "interval": 60,
+      "auto_feed": true
+    },
+    "shop": {
+      "enabled": false,
+      "interval": 240,
+      "items": [],
+      "diamond_budget": 0
+    },
+    "stamina": {
+      "enabled": false,
+      "interval": 120,
+      "times": 0,
+      "keep": 0
+    },
     "breed": {
       "enabled": true,
       "interval": 30
+    },
+    "dispatch": {
+      "enabled": false,
+      "interval": 120,
+      "strategy": "品质优先",
+      "refresh": true
+    },
+    "museum": {
+      "enabled": false,
+      "interval": 480,
+      "auto_place": true
+    },
+    "dungeons": {
+      "enabled": false,
+      "interval": 240,
+      "hero_exp": "最高已三星关卡",
+      "trial": "最高已三星关卡",
+      "stone": "最高已三星关卡",
+      "beast_exp": "最高已三星关卡",
+      "sweep": true
+    },
+    "stages": {
+      "enabled": false,
+      "interval": 60,
+      "max_fails": 2
+    },
+    "pirates": {
+      "enabled": false,
+      "interval": 30,
+      "targets": [
+        "海盗先锋"
+      ],
+      "fleets": [
+        "舰队1"
+      ]
+    },
+    "mining": {
+      "enabled": false,
+      "interval": 30,
+      "mines": [
+        "初等硅矿"
+      ],
+      "fleets": [
+        "舰队2"
+      ]
+    },
+    "freighter": {
+      "enabled": false,
+      "interval": 15,
+      "ships": [
+        "万吨货轮"
+      ],
+      "fleets": [
+        "舰队3"
+      ]
+    },
+    "events": {
+      "enabled": false,
+      "interval": 30,
+      "auto": true
+    },
+    "alliance": {
+      "enabled": false,
+      "interval": 120,
+      "help": true,
+      "request": false,
+      "donate": true
+    },
+    "citywar": {
+      "enabled": false,
+      "interval": 10,
+      "mode": "进攻（打已宣战敌城）",
+      "target_city": "",
+      "fleets": [
+        "舰队1"
+      ]
+    },
+    "merchant": {
+      "enabled": false,
+      "interval": 15,
+      "mode": "稳定模式（持续跑船）",
+      "auto_trade": true,
+      "speedups": 0
+    },
+    "redeem": {
+      "enabled": false,
+      "interval": 360,
+      "codes": ""
+    },
+    "signin": {
+      "enabled": false,
+      "interval": 360,
+      "signin": true,
+      "pass": true,
+      "mail": true
+    },
+    "activity": {
+      "enabled": false,
+      "interval": 120,
+      "events": []
     }
   }
 }

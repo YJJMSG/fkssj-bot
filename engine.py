@@ -75,15 +75,17 @@ class Ctx:
         pyautogui.PAUSE = 0.05
         self.sct = mss.mss()
         self.engine = engine
-        s = config["modules"]["settings"]
-        self.settings = s
-        self.keyword = s.get("window_keyword") or "小游戏"
-        self.offset = int(s.get("click_offset", 6))
-        self.threshold = int(s.get("threshold", 85)) / 100
+        self.apply_settings(config["modules"]["settings"])
         self.win = None
         self._tpl = {}
         self._missing = set()
         self.state = engine.state
+
+    def apply_settings(self, s):
+        self.settings = s
+        self.keyword = s.get("window_keyword") or "小游戏"
+        self.offset = int(s.get("click_offset", 6))
+        self.threshold = int(s.get("threshold", 85)) / 100
 
     # --- 基础 ---
     def log(self, msg, level="info"):
@@ -311,7 +313,48 @@ class Engine:
         with self.lock:
             self.seq += 1
             self.logs.append({"id": self.seq, "t": time.strftime("%H:%M:%S"), "level": level, "msg": msg})
+            # 不管是控制台还是 run.bat 启动的，日志都写进 run.log，方便统一查看
+            try:
+                with open(os.path.join(self.base, "run.log"), "a", encoding="utf-8") as f:
+                    f.write(f"{time.strftime('%H:%M:%S')} [{level}] {msg}\n")
+            except Exception:
+                pass
         print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+    def _acquire_run_lock(self):
+        """同一时间只允许一个挂机在跑（控制台和 run.bat 各开一个会互相抢鼠标）。"""
+        path = os.path.join(self.base, "engine.lock")
+        try:
+            f = open(path, "a+")
+            if sys.platform == "win32":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self._lockf = f
+            return True
+        except OSError:
+            try:
+                f.close()
+            except Exception:
+                pass
+            return False
+
+    def _release_run_lock(self):
+        f = getattr(self, "_lockf", None)
+        if not f:
+            return
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            f.close()
+        except Exception:
+            pass
+        self._lockf = None
 
     def logs_after(self, after):
         with self.lock:
@@ -321,7 +364,8 @@ class Engine:
         return {"running": self.running, "current": self.current,
                 "started_at": self.started_at, "stats": dict(self.stats)}
 
-    def start(self, config):
+    def start(self, config, reload=None):
+        """reload：可选，无参函数，返回最新配置。每轮开始时调用，改了设置不用重启就生效。"""
         if self.running:
             return False, "已经在运行"
         try:
@@ -330,10 +374,12 @@ class Engine:
             return False, f"缺少依赖：{e.name}，请先运行 pip install -r requirements.txt"
         if sys.platform != "win32":
             self.log("提示：窗口识别依赖 pygetwindow，目前只在 Windows 上完整支持", "warn")
+        if not self._acquire_run_lock():
+            return False, "已经有另一个挂机在运行（控制台或 run.bat），两个同时跑会互相抢鼠标，请先停掉那个"
         self.stop_evt.clear()
         self.running = True
         self.started_at = time.strftime("%Y-%m-%d %H:%M:%S")
-        self.thread = threading.Thread(target=self._run, args=(config,), daemon=True)
+        self.thread = threading.Thread(target=self._run, args=(config, reload), daemon=True)
         self.thread.start()
         return True, "已启动"
 
@@ -343,9 +389,9 @@ class Engine:
         self.stop_evt.set()
         return True, "正在停止…"
 
-    def _run(self, config):
+    def _run(self, config, reload=None):
         try:
-            self._loop(config)
+            self._loop(config, reload)
         except StopRequested:
             pass
         except Exception as e:
@@ -358,16 +404,32 @@ class Engine:
         finally:
             self.running = False
             self.current = "已停止"
+            self._release_run_lock()
             self.log("挂机已停止")
 
-    def _loop(self, config):
+    def _loop(self, config, reload=None):
         ctx = Ctx(self, config)
         mods = config["modules"]
         settings = mods["settings"]
         active = [m for m in MODULES if m["status"] == "ready" and mods.get(m["id"], {}).get("enabled")]
         self.log(f"启动挂机，启用模块：{'、'.join(m['name'] for m in active) or '无'}")
         warned_window = False
+        snapshot = json.dumps(mods, sort_keys=True, ensure_ascii=False)
         while not self.stop_evt.is_set():
+            if reload:
+                try:
+                    new = reload()
+                    new_snap = json.dumps(new["modules"], sort_keys=True, ensure_ascii=False)
+                except Exception as e:
+                    new_snap = snapshot
+                    self.log(f"重新读取配置失败，继续用原来的设置：{e}", "warn")
+                if new_snap != snapshot:
+                    snapshot = new_snap
+                    mods = new["modules"]
+                    settings = mods["settings"]
+                    ctx.apply_settings(settings)
+                    active = [m for m in MODULES if m["status"] == "ready" and mods.get(m["id"], {}).get("enabled")]
+                    self.log(f"检测到配置已修改，已按新设置继续。启用模块：{'、'.join(m['name'] for m in active) or '无'}")
             if not in_hours(settings.get("hours")):
                 self.current = "不在托管时间，等待中"
                 ctx.sleep(30)

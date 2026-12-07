@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 """
 本地网页控制台。运行：python app.py，然后浏览器打开 http://127.0.0.1:8765
-只监听本机地址，不对外开放。
+默认只监听本机地址。加 --remote 参数时监听所有网卡（配合 Tailscale 在外网用手机访问），
+此时除本机外的访问都需要输入 remote_password.txt 里的密码。
 """
+import hashlib
+import hmac
 import json
+import secrets
+import time
 import os
 import re
 import sys
@@ -20,6 +25,40 @@ CONFIG_PATH = os.path.join(BASE, "config.json")
 TPL_DIR = os.path.join(BASE, "templates")
 GRAB_PATH = os.path.join(BASE, "grab.png")
 PORT = 8765
+REMOTE = "--remote" in sys.argv
+PWD_PATH = os.path.join(BASE, "remote_password.txt")
+
+
+def load_password():
+    try:
+        with open(PWD_PATH, encoding="utf-8") as f:
+            pwd = f.read().strip()
+        if pwd:
+            return pwd
+    except FileNotFoundError:
+        pass
+    pwd = "".join(secrets.choice("abcdefghjkmnpqrstuvwxyz23456789") for _ in range(8))
+    with open(PWD_PATH, "w", encoding="utf-8") as f:
+        f.write(pwd)
+    return pwd
+
+
+PASSWORD = load_password() if REMOTE else ""
+# 登录凭证由密码派生：改了密码，旧的登录自动失效
+TOKEN = hashlib.sha256(("fkssj-bot:" + PASSWORD).encode("utf-8")).hexdigest() if REMOTE else ""
+
+LOGIN_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>登录 · 水世界控制台</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:#0b1a24;color:#dce9ee;font:16px/1.5 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+form{background:#11252f;border:1px solid #22414f;border-radius:14px;padding:28px 24px;width:min(320px,88vw)}
+h1{font-size:19px;margin:0 0 16px}input{width:100%;box-sizing:border-box;font:inherit;padding:10px 12px;
+border-radius:9px;border:1px solid #22414f;background:#0c1e27;color:#dce9ee;margin-bottom:14px}
+button{width:100%;font:inherit;font-weight:600;padding:10px;border:0;border-radius:9px;background:#3cc6b4;color:#06221e}
+.err{color:#ef6b5e;font-size:14px;margin:-4px 0 12px}</style></head><body>
+<form method="post" action="/login"><h1>水世界 · 挂机控制台</h1>__ERR__
+<input type="password" name="password" placeholder="访问密码" autofocus autocomplete="current-password">
+<button type="submit">进入</button></form></body></html>"""
 
 os.makedirs(TPL_DIR, exist_ok=True)
 engine = Engine(BASE)
@@ -118,9 +157,38 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def _is_local(self):
+        return self.client_address[0] in ("127.0.0.1", "::1")
+
+    def _authed(self):
+        if not REMOTE or self._is_local():
+            return True
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "ssj" and hmac.compare_digest(v, TOKEN):
+                return True
+        return False
+
+    def _redirect(self, to, cookie=None):
+        self.send_response(303)
+        self.send_header("Location", to)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _deny(self, p):
+        if p.startswith("/api/"):
+            return self._send(401, {"ok": False, "msg": "请先登录"})
+        return self._redirect("/login")
+
     def do_GET(self):
         u = urlparse(self.path)
         p = u.path
+        if p == "/login":
+            return self._send(200, LOGIN_HTML.replace("__ERR__", ""), "text/html; charset=utf-8")
+        if not self._authed():
+            return self._deny(p)
         if p in ("/", "/index.html"):
             return self._file(os.path.join(BASE, "web", "index.html"), "text/html; charset=utf-8")
         if p == "/api/schema":
@@ -144,9 +212,21 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         # 只接受本页面发起的请求，防止其他网站跨站调用本地接口
         origin = self.headers.get("Origin")
-        if origin and urlparse(origin).hostname not in ("127.0.0.1", "localhost"):
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+        if origin and origin != "null" and urlparse(origin).hostname not in ("127.0.0.1", "localhost", host):
             return self._send(403, {"ok": False, "msg": "forbidden"})
         p = urlparse(self.path).path
+        if p == "/login":
+            n = int(self.headers.get("Content-Length") or 0)
+            pwd = parse_qs(self.rfile.read(min(n, 4096)).decode("utf-8", "ignore")).get("password", [""])[0]
+            if REMOTE and hmac.compare_digest(pwd.strip(), PASSWORD):
+                cookie = f"ssj={TOKEN}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict"
+                return self._redirect("/", cookie)
+            time.sleep(1.5)  # 减慢暴力猜密码
+            err = '<div class="err">密码不对</div>'
+            return self._send(200, LOGIN_HTML.replace("__ERR__", err), "text/html; charset=utf-8")
+        if not self._authed():
+            return self._deny(p)
         try:
             if p == "/api/config":
                 body = self._json_body()
@@ -155,9 +235,9 @@ class Handler(BaseHTTPRequestHandler):
                     if mid in cfg["modules"] and isinstance(vals, dict):
                         cfg["modules"][mid].update(vals)
                 save_config(cfg)
-                return self._send(200, {"ok": True, "msg": "配置已保存" + ("（重启挂机后生效）" if engine.running else "")})
+                return self._send(200, {"ok": True, "msg": "配置已保存，挂机中的脚本下一轮自动生效"})
             if p == "/api/start":
-                ok, msg = engine.start(load_config())
+                ok, msg = engine.start(load_config(), load_config)
                 return self._send(200, {"ok": ok, "msg": msg})
             if p == "/api/stop":
                 ok, msg = engine.stop()
@@ -216,15 +296,7 @@ if __name__ == "__main__":
         for f in (flag, rflag):
             if os.path.exists(f):
                 os.remove(f)
-        logf = open(os.path.join(BASE, "run.log"), "a", encoding="utf-8")
-        orig = engine.log
-
-        def tee(msg, level="info"):
-            orig(msg, level)
-            logf.write(f"{time.strftime('%H:%M:%S')} [{level}] {msg}\n")
-            logf.flush()
-        engine.log = tee
-        ok, msg = engine.start(load_config())
+        ok, msg = engine.start(load_config(), load_config)
         engine.log(msg)
         limit = float(os.environ.get("RUN_MINUTES", "0") or 0) * 60
         t0 = time.time()
@@ -233,9 +305,12 @@ if __name__ == "__main__":
                 engine.stop()
             time.sleep(1)
         sys.exit(0)
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = ThreadingHTTPServer(("0.0.0.0" if REMOTE else "127.0.0.1", PORT), Handler)
     url = f"http://127.0.0.1:{PORT}"
     print(f"控制台已启动：{url}  （关闭这个窗口即退出）")
+    if REMOTE:
+        print(f"远程访问已开启：手机打开 http://<电脑的 Tailscale 地址>:{PORT}")
+        print(f"访问密码：{PASSWORD}  （在 remote_password.txt 里，可自行修改后重启）")
     if "--no-browser" not in sys.argv:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:

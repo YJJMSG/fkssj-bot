@@ -77,10 +77,14 @@ MODULES = [
      "templates": ["forge_shortcut.png"],
      "fields": [sel("range", "收集范围", ["装备厂附近", "附近+四周"], "附近+四周")]},
     {"id": "forge", "group": "daily", "name": "装备厂锻造", "status": "ready", "handler": "forge",
-     "interval": 5, "desc": "通过左侧生产队列打开装备厂：领取成品，按上次选择的材料继续锻造。",
+     "interval": 5, "desc": "通过左侧生产队列打开装备厂：领取成品，按设定的材料优先级继续锻造，材料不够就自动换下一种。",
      "templates": ["forge_shortcut.png", "forge_start.png", "forge_busy.png", "back.png",
                    "reward_close.png", "levelup.png"],
-     "fields": []},
+     "fields": [order("rarity_order", "材料稀有度优先级", ["稀有", "史诗", "传说"],
+                      hint="排在前面的先用；材料数字变红（不够一次锻造）就换下一种"),
+                order("weapon_order", "武器类型顺序", ["枪械", "防具", "兵刃"]),
+                sel("switch_mode", "材料用完时先换什么",
+                    ["先换武器类型（稀有用光三种再用史诗）", "先换稀有度（枪械稀有→史诗→传说，再换防具）"])]},
     {"id": "plant", "group": "daily", "name": "农田种植", "status": "ready", "handler": "plant",
      "interval": 20, "desc": "找到农田，用镰刀收割成熟作物，再拖动种子种满空地。",
      "templates": ["forge_shortcut.png", "back.png", "farm_label.png", "sickle.png", "seed_corn.png"],
@@ -188,9 +192,9 @@ PAN_SW = [(170, 500), (330, 270)]
 PAN_NE = [(330, 230), (110, 560)]
 PAN_NW = [(80, 230), (320, 560)]
 # 农田视图里覆盖整片田的之字形扫动路线
-FIELD_SWEEP = [(20, 560), (330, 560), (330, 520), (20, 520), (20, 480), (330, 480), (330, 440),
-               (20, 440), (20, 400), (330, 400), (330, 360), (20, 360), (40, 320), (300, 320),
-               (260, 280), (80, 280)]
+FIELD_SWEEP = [(20, 560), (390, 560), (390, 520), (20, 520), (20, 480), (390, 480), (390, 440),
+               (20, 440), (20, 400), (390, 400), (390, 360), (20, 360), (40, 320), (370, 320),
+               (330, 280), (80, 280)]
 SEED_TPL = {"小麦": "seed_wheat.png", "玉米": "seed_corn.png", "土豆": "seed_potato.png",
             "番茄": "seed_tomato.png", "胡萝卜": "seed_carrot.png", "卷心菜": "seed_cabbage.png"}
 
@@ -333,8 +337,17 @@ def go_anchor(ctx):
     if not tap_forge_shortcut(ctx):
         ctx.log("左侧队列里没找到装备厂图标", "warn")
         return False
+    # 装备厂有成品时，点图标会先弹「恭喜获得」挡住返回键，所以要反复关弹窗、点返回，
+    # 直到确认装备厂界面真的关掉了，否则后面拖地图、找农田全都会在装备厂界面里乱点
+    for _ in range(4):
+        close_popups(ctx)
+        if not ctx.find("back.png", timeout=1.0):
+            return True
+        ctx.tap("back.png", timeout=0, after=1.5)
     close_popups(ctx)
-    ctx.tap("back.png", timeout=2, after=1.5)
+    if ctx.find("back.png", timeout=0.5):
+        ctx.log(f"装备厂界面关不掉，截图 {ctx.save_debug('forge_stuck')}", "warn")
+        return False
     return True
 
 
@@ -354,6 +367,72 @@ def find_building(ctx, templates, pans, threshold=0.7, quiet=False):
     return None
 
 
+# 装备厂界面（窗口像素）：三个材料页签、每页四档材料（稀有 / 史诗 / 传说 / 神话）
+FORGE_TABS = {"枪械": (78, 396), "防具": (208, 396), "兵刃": (338, 396)}   # 页签只有下半部分能点（文字那一行点了没反应）
+FORGE_TAB_PROBE = {"枪械": 30, "防具": 160, "兵刃": 290}        # 页签左侧空白处，选中时是亮白色
+FORGE_TAB_Y = 395
+FORGE_TILES = {"稀有": 97, "史诗": 172, "传说": 246, "神话": 322}
+FORGE_TILE_Y = 462          # 材料图标
+FORGE_NUM_Y = (480, 496)    # 图标下方「拥有/需要」数字，够用是白字，不够是红字
+
+
+def forge_tab_selected(ctx, weapon):
+    hsv = ctx.cv2.cvtColor(ctx.screen(), ctx.cv2.COLOR_BGR2HSV)
+    x = FORGE_TAB_PROBE[weapon]
+    return hsv[FORGE_TAB_Y - 3:FORGE_TAB_Y + 3, x - 4:x + 4, 2].mean() > 190
+
+
+def forge_material_ok(ctx, rarity):
+    """看材料图标下面的数字：白字 = 够锻造一次，红字 = 不够。返回 True / False / None（看不清）。"""
+    hsv = ctx.cv2.cvtColor(ctx.screen(), ctx.cv2.COLOR_BGR2HSV)
+    x = FORGE_TILES[rarity]
+    y0, y1 = FORGE_NUM_Y
+    h, sat, v = hsv[y0:y1, x - 28:x + 28, 0], hsv[y0:y1, x - 28:x + 28, 1], hsv[y0:y1, x - 28:x + 28, 2]
+    red = int((((h < 8) | (h > 172)) & (sat > 120) & (v > 120)).sum())
+    white = int(((sat < 40) & (v > 225)).sum())
+    if red > 40 and red > white:
+        return False
+    if white > 40 and white > red:
+        return True
+    return None
+
+
+def forge_plan(cfg):
+    rar = [r for r in (cfg.get("rarity_order") or ["稀有", "史诗", "传说"]) if r in FORGE_TILES]
+    wpn = [w for w in (cfg.get("weapon_order") or ["枪械", "防具", "兵刃"]) if w in FORGE_TABS]
+    if str(cfg.get("switch_mode", "")).startswith("先换稀有度"):
+        return [(w, r) for w in wpn for r in rar]
+    return [(w, r) for r in rar for w in wpn]
+
+
+def forge_is_busy(ctx):
+    """锻造中底部是黄色「加速」按钮，空闲时是蓝色「开始锻造」。"""
+    if ctx.find("forge_busy.png", timeout=0):
+        return True
+    hsv = ctx.cv2.cvtColor(ctx.screen(), ctx.cv2.COLOR_BGR2HSV)
+    patch = hsv[730:750, 170:245]
+    hue = float(ctx.np.median(patch[..., 0]))
+    return 10 <= hue <= 35 and float(patch[..., 1].mean()) > 90
+
+
+def forge_open_tab(ctx, weapon):
+    x, y = FORGE_TABS[weapon]
+    # 依次试页签文字、页签上半部、页签左侧几个点，按住稍久一点再松开
+    for dx, dy in ((0, 0), (0, 4), (-30, 0)):
+        if forge_tab_selected(ctx, weapon):
+            return True
+        if not ctx.find("forge_start.png", timeout=0) and not forge_is_busy(ctx):
+            return False          # 面板被关掉了
+        sx, sy = ctx.to_screen(x + dx, y + dy)
+        ctx.pg.moveTo(sx, sy, duration=0.15)
+        ctx.sleep(0.2)
+        ctx.pg.mouseDown()
+        ctx.sleep(0.2)
+        ctx.pg.mouseUp()
+        ctx.sleep(1.2)
+    return forge_tab_selected(ctx, weapon)
+
+
 def h_forge(ctx, cfg):
     ensure_map(ctx)
     if not tap_forge_shortcut(ctx):
@@ -361,13 +440,48 @@ def h_forge(ctx, cfg):
         return
     if close_popups(ctx):
         ctx.log("领取了锻造成品")
-    if ctx.tap("forge_start.png", timeout=2, after=1.5):
-        ctx.log("开始新一轮锻造")
-        close_popups(ctx)
-    elif ctx.find("forge_busy.png", timeout=1):
+    ctx.sleep(1.0)
+    if forge_is_busy(ctx):
         ctx.log("装备厂正在锻造中")
-    else:
-        ctx.log("装备厂界面没认出开始按钮（可能材料或金币不足）", "warn")
+        ctx.tap("back.png", timeout=2, after=1.2)
+        return
+    if not ctx.find("forge_start.png", timeout=2):
+        ctx.log(f"没认出装备厂界面，截图 {ctx.save_debug('forge_view')}", "warn")
+        ctx.tap("back.png", timeout=2, after=1.2)
+        return
+    lacking = []
+    for weapon, rarity in forge_plan(cfg):
+        name = f"{rarity}{weapon}材料"
+        if not forge_open_tab(ctx, weapon):
+            ctx.log(f"切不到「{weapon}材料」页签，截图 {ctx.save_debug('forge_tab')}", "warn")
+            continue
+        ok = forge_material_ok(ctx, rarity)
+        if ok is False:
+            lacking.append(name)
+            continue
+        ctx.click_at(FORGE_TILES[rarity], FORGE_TILE_Y, after=1.0)
+        close_popups(ctx)
+        if ok is None:
+            ok = forge_material_ok(ctx, rarity)
+            if ok is False:
+                lacking.append(name)
+                continue
+        if not ctx.tap("forge_start.png", timeout=2, after=1.8):
+            ctx.log(f"选了{name}后没找到「开始锻造」，截图 {ctx.save_debug('forge_nostart')}", "warn")
+            continue
+        close_popups(ctx)
+        ctx.sleep(1.0)
+        if forge_is_busy(ctx):
+            note = f"（{'、'.join(lacking)}不够，已跳过）" if lacking else ""
+            ctx.log(f"开始锻造：{name}{note}")
+            ctx.tap("back.png", timeout=2, after=1.2)
+            return
+        ctx.log(f"用{name}锻造失败（可能材料或金币不够），换下一种，截图 {ctx.save_debug('forge_fail')}", "warn")
+        lacking.append(name)
+        ensure_forge_panel = ctx.find("forge_start.png", timeout=1)
+        if not ensure_forge_panel:
+            break
+    ctx.log(f"设定的材料都不够锻造了：{'、'.join(lacking) or '无'}", "warn")
     ctx.tap("back.png", timeout=2, after=1.2)
 
 
@@ -462,6 +576,11 @@ def read_crop_levels(ctx):
                     break
                 n += 1
             best = max(best, n)
+        bar = hsv[y - 1:y + 2, BAR_X0:BAR_X0 + 42]
+        over = ((bar[..., 0] > 165) | (bar[..., 0] < 5)) & (bar[..., 1] > 120) & (bar[..., 2] > 180)
+        if over.sum() > 30:          # 超过仓库上限时白条会变成红色，算满仓
+            levels[name] = 1.0
+            continue
         levels[name] = min(1.0, best / BAR_W)
     return levels
 
@@ -471,6 +590,14 @@ def find_seed(ctx, cfg):
     order_list = cfg.get("seed_priority") or ["玉米", "小麦", "土豆", "番茄"]
     full = float(cfg.get("full_percent", 96)) / 100
     levels = read_crop_levels(ctx)
+    for _ in range(3):
+        if any(levels.values()):
+            break
+        ctx.sleep(1.0)               # 刚进农田时左上角库存栏还没显示出来，等一下再读
+        levels = read_crop_levels(ctx)
+    if not any(levels.values()):
+        ctx.log("没读到左上角的作物库存，这次先不播种", "warn")
+        return None, None, "未知"
     summary = "、".join(f"{n}{int(levels.get(n, 0) * 250)}" for n in order_list)
     for name in order_list:
         if levels.get(name, 0) >= full:
@@ -479,6 +606,52 @@ def find_seed(ctx, cfg):
         if seed:
             return seed, name, summary
     return None, None, summary
+
+
+WORLD_BTN = (372, 758)     # 主界面右下角「世界」按钮（窗口像素）
+
+
+def crop_ratio(ctx):
+    """农田视图里绿色作物 + 金黄成熟作物占田地区域的比例。"""
+    hsv = ctx.cv2.cvtColor(ctx.screen(), ctx.cv2.COLOR_BGR2HSV)
+    reg = hsv[250:590, 0:350]
+    g = ctx.cv2.inRange(reg, (35, 120, 120), (85, 255, 255)).mean() / 255
+    y = ctx.cv2.inRange(reg, (18, 150, 200), (30, 255, 255)).mean() / 255
+    return g + y
+
+
+def refresh_via_world(ctx):
+    leave_farm(ctx)
+    ensure_map(ctx)
+    wake_hud(ctx)
+    ctx.click_at(*WORLD_BTN, after=4)
+    close_popups(ctx)
+    if not leave_world_map(ctx):
+        ctx.log(f"没进到世界地图，截图 {ctx.save_debug('world_refresh')}", "warn")
+    ctx.sleep(2)
+    ensure_map(ctx)
+
+
+def save_last(ctx, tag):
+    try:
+        import os as _os
+        d = _os.path.join(ctx.engine.base, "debug")
+        _os.makedirs(d, exist_ok=True)
+        ctx.cv2.imencode(".png", ctx.screen())[1].tofile(_os.path.join(d, tag + ".png"))
+    except Exception:
+        pass
+
+
+def field_snapshot(ctx):
+    img = ctx.screen()
+    return ctx.cv2.cvtColor(img[250:590, 0:360], ctx.cv2.COLOR_BGR2GRAY).astype("float32")
+
+
+def field_changed(ctx, before, min_diff=4.0):
+    after = field_snapshot(ctx)
+    if after.shape != before.shape:
+        return True
+    return float(ctx.np.abs(after - before).mean()) >= min_diff
 
 
 def find_ripe(ctx):
@@ -490,30 +663,86 @@ def find_ripe(ctx):
     mask[:250] = 0
     mask[595:] = 0                       # 下面是种子栏
     mask[:, 360:] = 0                    # 右边是界面按钮
+    mask[:, :60] = 0                     # 左边是生产队列（装备厂等图标），绝不能点到
     lab = ctx.find("farm_label.png", timeout=0, threshold=0.8)
     if lab:                              # 价格牌、作物名、倒计时条也是橙黄色，挖掉
         lx, ly = lab[0] - ctx.win.left, lab[1] - ctx.win.top
         mask[max(0, ly - 30):ly + 40, max(0, lx - 40):lx + 160] = 0
     dens = cv2.blur((mask > 0).astype(np.float32), (31, 31))
     _, val, _, loc = cv2.minMaxLoc(dens)
-    if val < 0.45:
+    # 成熟玉米棒夹在绿叶中间，金黄色只占三四成，阈值不能太高（之前 0.45 导致熟玉米一直认不出来）
+    if val < 0.22:
         return None
     return ctx.win.left + loc[0], ctx.win.top + loc[1]
 
 
+def find_crops_on_map(ctx):
+    """地图视图里找一片作物（绿苗或金黄成熟作物），返回最密集处的屏幕坐标。"""
+    cv2, np = ctx.cv2, ctx.np
+    hsv = cv2.cvtColor(ctx.screen(), cv2.COLOR_BGR2HSV)
+    m = cv2.inRange(hsv, (18, 150, 200), (30, 255, 255)) | cv2.inRange(hsv, (35, 120, 120), (85, 255, 255))
+    m[:130] = 0
+    m[620:] = 0
+    m[:, :65] = 0
+    m[:, 350:] = 0
+    dens = cv2.blur((m > 0).astype(np.float32), (41, 41))
+    _, val, _, loc = cv2.minMaxLoc(dens)
+    if val < 0.35:
+        return None
+    return ctx.win.left + loc[0], ctx.win.top + loc[1]
+
+
+FARM_PLOT_SW = (150, 300)   # 以装备厂为基准往西南拖一下后，农田里一块地的位置（窗口像素）
+
+
+def locate_farm(ctx):
+    """找农田的点击位置：优先用价格牌；价格牌被建造云朵挡住时找成片的作物；
+    田是空的（刚收完）就点固定位置的一块地。"""
+    # 先看当前画面：刚退出农田时镜头就停在农田旁边，不用再去点左侧队列的装备厂
+    ensure_map(ctx)
+    label = ctx.find("farm_label.png", timeout=0.8, threshold=0.85)
+    if label:
+        return (label[0] + 40, label[1] + 70)
+    # 画面里没有，再以装备厂为基准找一次（只点一次装备厂图标）
+    if not go_anchor(ctx):
+        return None
+    for pan in (None, PAN_SW):
+        if pan:
+            ctx.pan(*pan)
+        label = ctx.find("farm_label.png", timeout=0.8, threshold=0.85)
+        if label:
+            return (label[0] + 40, label[1] + 70)
+    pt = find_crops_on_map(ctx)
+    if pt:
+        return pt
+    return ctx.to_screen(*FARM_PLOT_SW)
+
+
+def in_farm_view(ctx):
+    return bool(ctx.find("farm_marker.png", timeout=0.8, threshold=0.65)
+                or ctx.find("sickle.png", timeout=0, threshold=0.7)
+                or ctx.find("seed_wheat.png", timeout=0, threshold=0.75))
+
+
 def h_plant(ctx, cfg):
     """点进农田：出现镰刀就收割，出现种子栏就播种，反复几次直到两样都做完。"""
-    # 农田旁边固定有一块「37300 / 10 / 1000」的价格牌，用它定位，不管种的是什么作物都能找到
-    label = find_building(ctx, ["farm_label.png"], [PAN_SW, None], threshold=0.85, quiet=True)
-    if label:
-        pt = (label[0] + 40, label[1] + 70)
-    else:
-        pt = find_building(ctx, ["corn.png", "empty_plot.png"], [PAN_SW], threshold=0.75, quiet=True)
-    if not pt:
-        ctx.log(f"没找到农田，截图 {ctx.save_debug('farm_view')}", "warn")
-        return
-    ctx.click(*pt)
-    ctx.sleep(1.8)
+    pt = locate_farm(ctx)
+    if pt:
+        ctx.click(*pt)
+        ctx.sleep(1.8)
+    if not pt or not in_farm_view(ctx):
+        # 游戏偶尔会卡住不显示农田，去世界地图转一圈再回来就好了
+        ctx.log("没能进入农田界面，去世界地图切换一下刷新画面")
+        refresh_via_world(ctx)
+        pt = locate_farm(ctx)
+        if pt:
+            ctx.click(*pt)
+            ctx.sleep(1.8)
+        if not pt or not in_farm_view(ctx):
+            ctx.log(f"刷新后还是进不了农田，截图 {ctx.save_debug('farm_view')}", "warn")
+            ensure_map(ctx)
+            return
+    save_last(ctx, "farm_enter")
     done = {"harvest": 0, "plant": 0}
     for _ in range(8):
         sickle = ctx.find("sickle.png", timeout=1, threshold=0.7)
@@ -525,7 +754,7 @@ def h_plant(ctx, cfg):
                 sickle = ctx.find("sickle.png", timeout=1, threshold=0.7)
         if sickle and done["harvest"] < 3:
             ctx.drag_from(sickle, FIELD_SWEEP, step_time=0.15, after=1.5)
-            ctx.log("用镰刀收割了一遍")
+            ctx.log("用镰刀收割了一遍（满仓的作物也照样收）")
             done["harvest"] += 1
         else:
             seed, name, summary = find_seed(ctx, cfg)
@@ -539,9 +768,8 @@ def h_plant(ctx, cfg):
                 if not seed and done["harvest"] and not done["plant"]:
                     ctx.log(f"没看到种子栏，截图 {ctx.save_debug('no_seedbar')}", "warn")
             if seed and done["plant"] < 4:
-                ctx.save_debug(f"plant_before_{name}")
+                save_last(ctx, "plant_last")      # 只保留最近一张，方便排查
                 ctx.drag_from(seed, FIELD_SWEEP, step_time=0.15, after=1.5)
-                ctx.save_debug(f"plant_after_{name}")
                 ctx.log(f"拖动{name}种子播种了一遍（库存约：{summary}）")
                 done["plant"] += 1
             else:
@@ -552,10 +780,11 @@ def h_plant(ctx, cfg):
         # 再进一次农田，看还有没有要收割或播种的：优先用价格牌定位（收割后游戏常会退回地图）
         ctx.sleep(1.0)
         lab = ctx.find("farm_label.png", timeout=0.5, threshold=0.85)
-        if not lab:
+        if lab:
+            nxt = (lab[0] + 40, lab[1] + 70)
+        else:
             leave_farm(ctx)
-            lab = find_building(ctx, ["farm_label.png"], [PAN_SW, None], threshold=0.85, quiet=True)
-        nxt = (lab[0] + 40, lab[1] + 70) if lab else None
+            nxt = locate_farm(ctx)
         if not nxt:
             break
         ctx.click(*nxt)

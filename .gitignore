@@ -8,3 +8,6 @@ grab_error.txt
 windows.txt
 stop.flag
 restart.flag
+remote_password.txt
+tailscale_login.txt
+engine.lock
