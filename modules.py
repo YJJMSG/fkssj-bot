@@ -132,6 +132,10 @@ MODULES = [
      "fields": [sel("hero_exp", "英雄经验副本", LEVELS), sel("trial", "试炼副本", LEVELS),
                 sel("stone", "强化石副本", LEVELS), sel("beast_exp", "海兽经验副本", LEVELS),
                 sw("sweep", "优先扫荡", True)]},
+    {"id": "idle_reward", "group": "dungeon", "name": "闯关挂机收益", "status": "ready", "handler": "idle_reward",
+     "interval": 120, "desc": "左下角「闯关」→ 再点左下角的挂机计时器 →「领取奖励」。没攒满也能领，上面的「执行间隔」就是领取间隔（收益最多攒 15 小时，间隔别超过 900 分钟）。",
+     "templates": ["stage_tab.png", "stage_fight.png", "idle_reward_title.png", "idle_claim.png"],
+     "fields": []},
     {"id": "stages", "group": "dungeon", "name": "主线闯关", "status": "todo", "interval": 60,
      "desc": "自动推进主线关卡，失败后停止。",
      "fields": [num("max_fails", "连续失败几次后停止", 2, 1, 10)]},
@@ -151,6 +155,11 @@ MODULES = [
                 multi("fleets", "使用舰队", ["舰队1", "舰队2", "舰队3"], ["舰队3"])]},
     {"id": "events", "group": "world", "name": "随机事件", "status": "todo", "interval": 30,
      "desc": "处理海上随机事件。", "fields": [sw("auto", "自动处理", True)]},
+    {"id": "recruit", "group": "world", "name": "联盟城市募兵", "status": "ready", "handler": "recruit",
+     "interval": 60, "desc": "右下角「联盟」→「联盟城市」→ 第一个城市 →「募兵」。物资够就一直募，有物资不够（数字变红）就停。",
+     "templates": ["alliance_tab.png", "alli_city_entry.png", "alli_cities_title.png", "recruit_btn.png"],
+     "fields": [num("max_times", "每次最多连续募兵几次", 10, 1, 100,
+                    hint="每募一次会消耗面板上要求的物资（会用到农田作物），募完会马上换一批新需求")]},
     {"id": "alliance", "group": "world", "name": "联盟", "status": "todo", "interval": 120,
      "desc": "联盟捐献、请求和提供协助。",
      "fields": [sw("help", "帮助盟友", True), sw("request", "请求协助", False), sw("donate", "联盟捐献", True)]},
@@ -218,6 +227,12 @@ def close_popups(ctx, limit=6):
             continue
         if ctx.tap("promo_close.png", timeout=0, threshold=0.8, after=1.0):
             n += 1     # 「超值礼包」之类的付费宣传弹窗：只点右上角 X 关掉
+            continue
+        if ctx.find("first_charge.png", threshold=0.8):
+            # 「首充送传说英雄」弹窗没有 X：点弹窗左下方外面的空白处关掉，绝不点礼包按钮
+            ctx.log("关掉「首充送传说英雄」弹窗")
+            ctx.click_at(22, 727, after=1.5)
+            n += 1
             continue
         tick = ctx.find("no_more_today.png", threshold=0.8)
         if tick:   # 活动宣传弹窗：勾上「今日不再弹出」再点下方空白处关掉
@@ -955,6 +970,125 @@ def h_port(ctx, cfg):
         ctx.click_at(*PORT_CLOSE, after=1.2)
 
 
+# 底部导航栏（窗口像素）
+ALLIANCE_TAB = (306, 765)
+STAGE_TAB = (38, 765)
+# 联盟
+ALLI_CITY_ENTRY = (120, 225)     # 联盟主界面左上的「联盟城市」
+ALLI_FIRST_CITY = (82, 270)      # 联盟城市列表里第一个城市
+RECRUIT_BTN = (207, 650)
+RECRUIT_NUM_Y = (519, 537)       # 「物资需求」下面四个「拥有/需要」数字
+RECRUIT_NUM_X = [74, 162, 250, 340]
+PANEL_CLOSE = (383, 170)         # 弹窗右上角 X
+# 闯关
+IDLE_BOX = (48, 605)             # 闯关界面左下角的挂机计时器
+IDLE_CLAIM = (292, 643)          # 「领取奖励」
+IDLE_CLOSE = (383, 180)
+REWARD_BLANK = (207, 745)        # 「恭喜获得 / 点击空白区域关闭」
+
+
+def open_tab(ctx, tpl, xy, check):
+    """点底部导航栏的按钮，确认进到了目标界面（check 是界面上的模板）。"""
+    for attempt in range(2):
+        ensure_map(ctx)
+        if attempt:
+            wake_hud(ctx)
+        if not ctx.tap(tpl, timeout=1.5, threshold=0.75, after=2.5):
+            ctx.click_at(*xy, after=2.5)        # 认不出图标（比如被红点挡住）就点固定位置
+        close_popups(ctx)
+        if ctx.find(check, timeout=2, threshold=0.75):
+            return True
+    return False
+
+
+def recruit_lacking(ctx):
+    """物资数字里有红字 = 有东西不够。返回 (是否不够, 红点数)。"""
+    hsv = ctx.cv2.cvtColor(ctx.screen(), ctx.cv2.COLOR_BGR2HSV)
+    y0, y1 = RECRUIT_NUM_Y
+    red = 0
+    for x in RECRUIT_NUM_X:
+        cell = hsv[y0:y1, x - 30:x + 30]
+        h, sv, v = cell[..., 0], cell[..., 1], cell[..., 2]
+        red += int((((h < 8) | (h > 172)) & (sv > 120) & (v > 120)).sum())
+    return red > 25, red
+
+
+def recruit_snapshot(ctx):
+    img = ctx.screen()
+    return ctx.cv2.cvtColor(img[460:540, 30:385], ctx.cv2.COLOR_BGR2GRAY).astype("float32")
+
+
+def h_recruit(ctx, cfg):
+    if not open_tab(ctx, "alliance_tab.png", ALLIANCE_TAB, "alli_city_entry.png"):
+        ctx.log(f"没能打开联盟界面，截图 {ctx.save_debug('alliance_open')}", "warn")
+        ensure_map(ctx)
+        return
+    if not ctx.tap("alli_city_entry.png", timeout=1, threshold=0.75, after=2.5):
+        ctx.click_at(*ALLI_CITY_ENTRY, after=2.5)
+    if not ctx.find("alli_cities_title.png", timeout=2, threshold=0.75):
+        ctx.log(f"没能打开联盟城市列表，截图 {ctx.save_debug('alliance_cities')}", "warn")
+        ensure_map(ctx)
+        return
+    ctx.click_at(*ALLI_FIRST_CITY, after=2.5)
+    if not ctx.find("recruit_btn.png", timeout=2, threshold=0.75):
+        ctx.log(f"第一个城市里没找到「募兵」按钮，截图 {ctx.save_debug('alliance_city')}", "warn")
+        ensure_map(ctx)
+        return
+    n, reason = 0, ""
+    for _ in range(int(cfg.get("max_times", 10) or 10)):
+        lacking, _red = recruit_lacking(ctx)
+        if lacking:
+            reason = "有物资不够了"
+            break
+        before = recruit_snapshot(ctx)
+        ctx.click_at(*RECRUIT_BTN, after=2.0)
+        # 不能用 close_popups：它会把城市面板右上角的 X 当弹窗关掉
+        if ctx.find("reward_close.png", timeout=0.5):
+            ctx.click_at(*REWARD_BLANK, after=1.5)
+        if not ctx.find("recruit_btn.png", timeout=2, threshold=0.75):
+            reason = "募兵后面板不见了"
+            ctx.save_debug("recruit_after")
+            break
+        diff = float(ctx.np.abs(recruit_snapshot(ctx) - before).mean())
+        if diff < 3:
+            reason = "点了「募兵」没反应（可能物资不够或次数用完）"
+            ctx.save_debug("recruit_noop")
+            break
+        n += 1
+    else:
+        reason = "到了设定的次数上限"
+    ctx.log(f"联盟城市募兵：募了 {n} 次（{reason}）" if n else f"联盟城市募兵：这次没募（{reason}）")
+    ensure_map(ctx)
+
+
+def h_idle_reward(ctx, cfg):
+    if not open_tab(ctx, "stage_tab.png", STAGE_TAB, "stage_fight.png"):
+        ctx.log(f"没能打开闯关界面，截图 {ctx.save_debug('stage_open')}", "warn")
+        ensure_map(ctx)
+        return
+    ctx.click_at(*IDLE_BOX, after=2.5)
+    if not ctx.find("idle_reward_title.png", timeout=2, threshold=0.75):
+        ctx.log(f"没能打开挂机奖励面板，截图 {ctx.save_debug('idle_reward')}", "warn")
+        ensure_map(ctx)
+        return
+    if not ctx.tap("idle_claim.png", timeout=1.5, threshold=0.75, after=2.5):
+        ctx.log(f"挂机奖励面板里没找到「领取奖励」，截图 {ctx.save_debug('idle_claim')}", "warn")
+        ctx.click_at(*IDLE_CLOSE, after=1.5)
+        ensure_map(ctx)
+        return
+    # 弹「恭喜获得」= 领到了，点空白处关掉；面板还在说明刚领过、暂时没有可领的
+    if ctx.find("reward_close.png", timeout=1.5):
+        ctx.click_at(*REWARD_BLANK, after=1.5)
+        ctx.log("闯关挂机收益：已领取")
+    elif ctx.find("idle_reward_title.png", timeout=0.5, threshold=0.75):
+        ctx.log("闯关挂机收益：暂时没有可领的")
+        ctx.click_at(*IDLE_CLOSE, after=1.5)
+    else:
+        ctx.log(f"闯关挂机收益：点了领取，但没认出结果，截图 {ctx.save_debug('idle_after')}", "warn")
+    close_popups(ctx)
+    ensure_map(ctx)
+
+
 def h_redeem(ctx, cfg):
     codes = [c.strip() for c in str(cfg.get("codes", "")).splitlines() if c.strip()]
     used = ctx.state.setdefault("redeemed", [])
@@ -989,6 +1123,8 @@ HANDLERS = {
     "plant": h_plant,
     "breed": h_breed,
     "port": h_port,
+    "recruit": h_recruit,
+    "idle_reward": h_idle_reward,
     "redeem": h_redeem,
 }
 

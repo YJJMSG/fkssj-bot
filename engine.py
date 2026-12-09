@@ -405,6 +405,57 @@ class Engine:
         except Exception as e:
             self.log(f"截图失败：{e}", "warn")
 
+    def _probe(self, ctx):
+        """probe.flag：按 JSON 步骤操作游戏并截图，用于远程摸清新界面（开发新功能用）。
+        格式：[{"click":[x,y]}, {"wait":2}, {"snap":"名字"}, {"pan":[[x1,y1],[x2,y2]]}, {"home":true}]
+        坐标是游戏窗口内像素。截图存为 debug/probe_名字.png，跑完写 probe_done.txt。"""
+        path = os.path.join(self.base, "probe.flag")
+        if not os.path.exists(path):
+            return
+        done = []
+        try:
+            with open(path, encoding="utf-8") as f:
+                steps = json.load(f)
+        except Exception as e:
+            steps, done = [], [f"probe.flag 读不懂：{e}"]
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        try:
+            if steps and not ctx.find_window():
+                done.append("找不到游戏窗口")
+                steps = []
+            for st in steps:
+                ctx.ensure_front()          # 游戏窗口被别的窗口挡住时先切回来，免得点到别的程序
+                if "click" in st:
+                    old = ctx.offset
+                    ctx.offset = 0
+                    try:
+                        ctx.click_at(*st["click"], after=float(st.get("after", 1.5)))
+                    finally:
+                        ctx.offset = old
+                elif "pan" in st:
+                    ctx.pan(tuple(st["pan"][0]), tuple(st["pan"][1]))
+                elif "wait" in st:
+                    ctx.sleep(float(st["wait"]))
+                elif "snap" in st:
+                    p = os.path.join(self.base, "debug", f"probe_{st['snap']}.png")
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    ctx.cv2.imencode(".png", ctx.screen())[1].tofile(p)
+                    done.append(f"截图 {p}")
+                elif st.get("home"):
+                    from modules import ensure_map
+                    ensure_map(ctx)
+                    done.append("已回到地图")
+        except StopRequested:
+            raise
+        except Exception as e:
+            done.append(f"出错：{e}")
+        with open(os.path.join(self.base, "probe_done.txt"), "w", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S") + "\n" + "\n".join(done))
+        self.log(f"probe.flag 已执行：{len(steps)} 步")
+
     def logs_after(self, after):
         with self.lock:
             return [l for l in self.logs if l["id"] > after]
@@ -480,6 +531,7 @@ class Engine:
                     active = [m for m in MODULES if m["status"] == "ready" and mods.get(m["id"], {}).get("enabled")]
                     self.log(f"检测到配置已修改，已按新设置继续。启用模块：{'、'.join(m['name'] for m in active) or '无'}")
             self._snap(ctx)
+            self._probe(ctx)
             if time.time() - getattr(self, "_last_cleanup", 0) > 3600:
                 self.cleanup_debug()
             until = self.paused_until()
@@ -517,6 +569,7 @@ class Engine:
             for m in active:
                 if self.paused_until():
                     break
+                self._probe(ctx)
                 ctx.ensure_front()
                 mc = mods[m["id"]]
                 interval = float(mc.get("interval", m.get("interval", 10))) * 60
