@@ -92,6 +92,11 @@ MODULES = [
                       ["玉米", "小麦", "土豆", "番茄", "胡萝卜", "卷心菜"],
                       hint="农田界面左上角每种作物下面的白条就是库存，白条满了（约 250 个）就换下一种"),
                 num("full_percent", "白条达到百分之多少算满仓", 96, 50, 100)]},
+    {"id": "port", "group": "daily", "name": "贸易港口货船", "status": "ready", "handler": "port",
+     "interval": 30, "desc": "通过左侧队列打开贸易港口：货船回港就「收货」，再「全部交货」让它出发；要的货不够就跳过那条船。",
+     "templates": ["port_shortcut.png", "port_title.png"],
+     "fields": [sw("deliver", "收货后自动交货", True,
+                   hint="只在货船要的东西全部够（数字是绿色）时才交；有红色数字就跳过这条船，绝不点加速")]},
     {"id": "factory", "group": "daily", "name": "军工厂 / 锻造", "status": "todo", "interval": 30,
      "desc": "按优先级生产军工材料。",
      "fields": [order("products", "生产顺序", FACTORY), sw("fill_missing", "自动生产缺少的原料", True)]},
@@ -847,6 +852,109 @@ def h_collect(ctx, cfg):
         ctx.log(f"地图收集：点了 {total} 个领取气泡")
 
 
+# 贸易港口面板（窗口像素）：三条货船从上到下排列
+PORT_BTN_Y = [309, 500, 691]      # 每条船右下角按钮（黄色「收货」/ 蓝色「全部交货」）
+PORT_NUM_Y = [231, 422, 613]      # 货船需要的货物下方的数量（够是绿字，不够是红字）
+PORT_BTN_X = (280, 370)
+PORT_NUM_X = [109, 173, 237, 300]  # 四种货物数量的中心
+PORT_CLOSE = (386, 132)           # 面板右上角 X
+PORT_BLANK = (207, 600)           # 「恭喜获得」弹窗的空白处
+
+
+def port_open(ctx):
+    return bool(ctx.find("port_title.png", timeout=0.5, threshold=0.8))
+
+
+def port_slot_state(ctx, i):
+    """返回 'collect'（黄色收货）、'deliver'（蓝色全部交货）或 None（出航中 / 看不清）。"""
+    hsv = ctx.cv2.cvtColor(ctx.screen(), ctx.cv2.COLOR_BGR2HSV)
+    y = PORT_BTN_Y[i]
+    x0, x1 = PORT_BTN_X
+    patch = hsv[y - 16:y + 16, x0:x1]
+    sat = patch[..., 1] > 120
+    if sat.mean() < 0.4:
+        return None
+    hue = float(ctx.np.median(patch[..., 0][sat]))
+    if 8 <= hue <= 35:
+        return "collect"
+    if 95 <= hue <= 125:
+        return "deliver"
+    return None
+
+
+def port_lacking(ctx, i):
+    """货物数量里有红色数字 = 有东西不够；一个绿色数字都看不到也当作不够（看不清就别交）。"""
+    hsv = ctx.cv2.cvtColor(ctx.screen(), ctx.cv2.COLOR_BGR2HSV)
+    y = PORT_NUM_Y[i]
+    red = green = 0
+    for x in PORT_NUM_X:
+        cell = hsv[y - 5:y + 5, x - 9:x + 9]
+        h, sv, v = cell[..., 0], cell[..., 1], cell[..., 2]
+        red += int((((h < 8) | (h > 172)) & (sv > 120) & (v > 140)).sum())
+        green += int(((h > 45) & (h < 75) & (sv > 150) & (v > 150)).sum())
+    return red > 8 or green < 10
+
+
+def port_enter(ctx):
+    for attempt in range(3):
+        ensure_map(ctx)
+        if attempt:
+            wake_hud(ctx)
+        if ctx.tap("port_shortcut.png", timeout=2, threshold=0.75, after=2):
+            if port_open(ctx):
+                return True
+            # 可能先弹了别的窗口，关掉后再点一次
+            close_popups(ctx)
+            if ctx.tap("port_shortcut.png", timeout=1, threshold=0.75, after=2) and port_open(ctx):
+                return True
+    return False
+
+
+def h_port(ctx, cfg):
+    if not port_enter(ctx):
+        ctx.log(f"没能打开贸易港口（左侧队列里没找到货船图标？），截图 {ctx.save_debug('port_open')}", "warn")
+        return
+    done = []
+    for i in range(3):
+        name = f"{i + 1}号船"
+        state = port_slot_state(ctx, i)
+        if state == "collect":
+            ctx.click_at(330, PORT_BTN_Y[i], after=1.8)
+            if not port_open(ctx):
+                ctx.click_at(*PORT_BLANK, after=1.5)       # 关「恭喜获得」
+            if not port_open(ctx):
+                close_popups(ctx)
+            if not port_open(ctx):
+                ctx.log(f"{name}收货后没回到港口面板，截图 {ctx.save_debug('port_collect')}", "warn")
+                return
+            done.append(f"{name}收货")
+            state = port_slot_state(ctx, i)
+        if state == "deliver":
+            if not cfg.get("deliver", True):
+                continue
+            if port_lacking(ctx, i):
+                done.append(f"{name}缺货跳过")
+                continue
+            ctx.click_at(330, PORT_BTN_Y[i], after=2.5)
+            if not port_open(ctx):
+                ctx.log(f"{name}点「全部交货」后弹出了别的窗口，截图 {ctx.save_debug('port_deliver')}，已关闭", "warn")
+                ctx.tap("back.png", timeout=0.5)
+                close_popups(ctx)
+                return
+            if port_slot_state(ctx, i) == "deliver":
+                done.append(f"{name}交货没成功")
+                ctx.save_debug("port_deliver_fail")
+            else:
+                done.append(f"{name}交货出发")
+    if done:
+        ctx.log("贸易港口：" + "，".join(done))
+    else:
+        ctx.log("贸易港口：货船都在航行中")
+    ctx.click_at(*PORT_CLOSE, after=1.2)
+    if port_open(ctx):
+        ctx.click_at(*PORT_CLOSE, after=1.2)
+
+
 def h_redeem(ctx, cfg):
     codes = [c.strip() for c in str(cfg.get("codes", "")).splitlines() if c.strip()]
     used = ctx.state.setdefault("redeemed", [])
@@ -880,6 +988,7 @@ HANDLERS = {
     "forge": h_forge,
     "plant": h_plant,
     "breed": h_breed,
+    "port": h_port,
     "redeem": h_redeem,
 }
 

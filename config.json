@@ -30,6 +30,11 @@
       ],
       "full_percent": 96
     },
+    "port": {
+      "enabled": true,
+      "interval": 30,
+      "deliver": true
+    },
     "factory": {
       "enabled": false,
       "interval": 30,

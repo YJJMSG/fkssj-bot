@@ -356,6 +356,36 @@ class Engine:
             pass
         self._lockf = None
 
+    def paused_until(self):
+        """pause.flag：临时暂停挂机。文件内容是暂停多少分钟（默认 30），从文件修改时间算起，到点自动恢复；
+        内容写 0 立刻恢复。用于手动玩一会儿或调试界面时不让脚本抢鼠标。"""
+        path = os.path.join(self.base, "pause.flag")
+        try:
+            if not os.path.exists(path):
+                return None
+            with open(path, encoding="utf-8") as f:
+                txt = f.read().strip()
+            mins = float(txt) if txt else 30.0
+            until = os.path.getmtime(path) + mins * 60
+            return until if time.time() < until else None
+        except Exception:
+            return None
+
+    def _snap(self, ctx):
+        """snap.flag：把当前游戏窗口截图存到 debug/snap_时间.png（用来截新功能的按钮模板），然后删掉 flag。"""
+        path = os.path.join(self.base, "snap.flag")
+        if not os.path.exists(path):
+            return
+        try:
+            os.remove(path)
+        except Exception:
+            pass
+        try:
+            if ctx.find_window():
+                self.log(f"已截图：{ctx.save_debug('snap')}")
+        except Exception as e:
+            self.log(f"截图失败：{e}", "warn")
+
     def logs_after(self, after):
         with self.lock:
             return [l for l in self.logs if l["id"] > after]
@@ -430,6 +460,18 @@ class Engine:
                     ctx.apply_settings(settings)
                     active = [m for m in MODULES if m["status"] == "ready" and mods.get(m["id"], {}).get("enabled")]
                     self.log(f"检测到配置已修改，已按新设置继续。启用模块：{'、'.join(m['name'] for m in active) or '无'}")
+            self._snap(ctx)
+            until = self.paused_until()
+            if until:
+                if not getattr(self, "_pause_logged", False):
+                    self.log(f"pause.flag 暂停中，{time.strftime('%H:%M', time.localtime(until))} 自动恢复")
+                    self._pause_logged = True
+                self.current = "临时暂停中"
+                ctx.sleep(5)
+                continue
+            if getattr(self, "_pause_logged", False):
+                self._pause_logged = False
+                self.log("暂停结束，继续挂机")
             if not in_hours(settings.get("hours")):
                 self.current = "不在托管时间，等待中"
                 ctx.sleep(30)
@@ -452,6 +494,8 @@ class Engine:
             except Exception as e:
                 self.log(f"检查登录状态出错：{e}", "warn")
             for m in active:
+                if self.paused_until():
+                    break
                 ctx.ensure_front()
                 mc = mods[m["id"]]
                 interval = float(mc.get("interval", m.get("interval", 10))) * 60
