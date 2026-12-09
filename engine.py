@@ -371,6 +371,25 @@ class Engine:
         except Exception:
             return None
 
+    def cleanup_debug(self, keep=300):
+        """debug 文件夹只保留最新的 keep 张截图，旧的删掉，免得越积越多占满硬盘。"""
+        d = os.path.join(self.base, "debug")
+        try:
+            files = [os.path.join(d, n) for n in os.listdir(d) if n.lower().endswith(".png")]
+        except Exception:
+            return
+        files.sort(key=lambda f: os.path.getmtime(f), reverse=True)
+        removed = 0
+        for f in files[keep:]:
+            try:
+                os.remove(f)
+                removed += 1
+            except Exception:
+                pass
+        self._last_cleanup = time.time()
+        if removed:
+            self.log(f"清理 debug 截图：删掉 {removed} 张旧图，保留最新 {keep} 张")
+
     def _snap(self, ctx):
         """snap.flag：把当前游戏窗口截图存到 debug/snap_时间.png（用来截新功能的按钮模板），然后删掉 flag。"""
         path = os.path.join(self.base, "snap.flag")
@@ -461,6 +480,8 @@ class Engine:
                     active = [m for m in MODULES if m["status"] == "ready" and mods.get(m["id"], {}).get("enabled")]
                     self.log(f"检测到配置已修改，已按新设置继续。启用模块：{'、'.join(m['name'] for m in active) or '无'}")
             self._snap(ctx)
+            if time.time() - getattr(self, "_last_cleanup", 0) > 3600:
+                self.cleanup_debug()
             until = self.paused_until()
             if until:
                 if not getattr(self, "_pause_logged", False):
