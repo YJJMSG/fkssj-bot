@@ -1,4 +1,4 @@
-yiopencv-python
+opencv-python
 numpy
 mss
 pyautogui
