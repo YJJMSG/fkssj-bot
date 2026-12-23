@@ -126,10 +126,27 @@ class Ctx:
         except Exception:
             pass
 
+    # 模板和坐标都是按 415x794 的游戏窗口做的；窗口大小略有变化（重开游戏后常见，
+    # 比如变成 412x788）时，把截图缩放回这个基准尺寸，点击坐标再按比例换算回去。
+    REF_W, REF_H = 415, 794
+
+    def win_scale(self):
+        w = self.win
+        if w is None:
+            return 1.0, 1.0
+        if (w.width, w.height) == (self.REF_W, self.REF_H):
+            return 1.0, 1.0
+        if abs(w.width - self.REF_W) <= 40 and abs(w.height - self.REF_H) <= 80:
+            return w.width / self.REF_W, w.height / self.REF_H
+        return 1.0, 1.0
+
     def screen(self):
         w = self.win
         img = self.np.array(self.sct.grab({"left": w.left, "top": w.top, "width": w.width, "height": w.height}))
-        return self.cv2.cvtColor(img, self.cv2.COLOR_BGRA2BGR)
+        img = self.cv2.cvtColor(img, self.cv2.COLOR_BGRA2BGR)
+        if self.win_scale() != (1.0, 1.0):
+            img = self.cv2.resize(img, (self.REF_W, self.REF_H), interpolation=self.cv2.INTER_LINEAR)
+        return img
 
     def template(self, name):
         if name in self._tpl:
@@ -159,7 +176,7 @@ class Ctx:
                 res = self.cv2.matchTemplate(scr, tpl, self.cv2.TM_CCOEFF_NORMED)
                 _, val, _, loc = self.cv2.minMaxLoc(res)
                 if val >= th:
-                    return self.win.left + loc[0] + w // 2, self.win.top + loc[1] + h // 2
+                    return self.to_screen(loc[0] + w // 2, loc[1] + h // 2)
             if time.time() >= end:
                 return None
             self.sleep(0.4)
@@ -180,7 +197,7 @@ class Ctx:
                 out.append((x, y))
                 if len(out) >= limit:
                     break
-        return [(self.win.left + x + w // 2, self.win.top + y + h // 2) for x, y in out]
+        return [self.to_screen(x + w // 2, y + h // 2) for x, y in out]
 
     def score(self, name):
         """当前画面里模板的最高匹配度（调试用）。"""
@@ -220,7 +237,8 @@ class Ctx:
 
     # --- 以游戏窗口左上角为原点的坐标（截图像素） ---
     def to_screen(self, x, y):
-        return self.win.left + int(x), self.win.top + int(y)
+        sx, sy = self.win_scale()
+        return self.win.left + int(round(x * sx)), self.win.top + int(round(y * sy))
 
     def click_at(self, x, y, after=0.8):
         """点击窗口内的相对位置。"""
@@ -264,8 +282,46 @@ class Ctx:
 
     def drag_from(self, start_xy, points, step_time=0.12, after=0.8):
         """从屏幕坐标 start_xy（比如找到的镰刀）开始拖动，经过窗口相对坐标 points。"""
-        wx, wy = start_xy[0] - self.win.left, start_xy[1] - self.win.top
+        sx, sy = self.win_scale()
+        wx, wy = (start_xy[0] - self.win.left) / sx, (start_xy[1] - self.win.top) / sy
         self.drag([(wx, wy)] + list(points), step_time, after)
+
+    def sweep_from(self, start_xy, points, after=0.8, step=14):
+        """拖镰刀/种子专用。从屏幕坐标 start_xy 按住，直接跳到 points[0]（点开的那块田），
+        中间不碰别的田；再小步连续滑过其余的点。
+        不用 pg.moveTo 的 duration：它每 0.05 秒才挪一次，速度快时一步能跨过一整块田。"""
+        self.check()
+        mv = lambda x, y: self.pg.moveTo(int(round(x)), int(round(y)), _pause=False)
+        pts = [self.to_screen(*p) for p in points]
+        x, y = start_xy
+        mv(x, y)
+        time.sleep(0.12)
+        self.pg.mouseDown()
+        try:
+            time.sleep(0.18)
+            fx, fy = pts[0]
+            d = max(1.0, ((fx - x) ** 2 + (fy - y) ** 2) ** 0.5)
+            for k in (4, 8, 12):             # 先挪一点点，让游戏认出是在拖动
+                mv(x + (fx - x) * k / d, y + (fy - y) * k / d)
+                time.sleep(0.03)
+            mv(fx, fy)
+            time.sleep(0.15)
+            for dx, dy in ((8, 0), (-8, 0), (0, 0)):     # 在第一块田上晃一下，确保它先被碰到
+                mv(fx + dx, fy + dy)
+                time.sleep(0.04)
+            cx, cy = fx, fy
+            for tx, ty in pts[1:]:
+                self.check()
+                n = max(1, int(max(abs(tx - cx), abs(ty - cy)) / step + 0.999))
+                for i in range(1, n + 1):
+                    mv(cx + (tx - cx) * i / n, cy + (ty - cy) * i / n)
+                    time.sleep(0.016)
+                cx, cy = tx, ty
+                time.sleep(0.03)
+            time.sleep(0.1)
+        finally:
+            self.pg.mouseUp()
+        self.sleep(after)
 
     def type_text(self, text):
         self.check()

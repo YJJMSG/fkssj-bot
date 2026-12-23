@@ -89,9 +89,11 @@ MODULES = [
      "interval": 20, "desc": "找到农田，用镰刀收割成熟作物，再拖动种子种满空地。",
      "templates": ["forge_shortcut.png", "back.png", "farm_label.png", "sickle.png", "seed_corn.png"],
      "fields": [order("seed_priority", "种植优先级（排在前面的没满仓就先种）",
-                      ["玉米", "小麦", "土豆", "番茄", "胡萝卜", "卷心菜"],
-                      hint="农田界面左上角每种作物下面的白条就是库存，白条满了（约 250 个）就换下一种"),
-                num("full_percent", "白条达到百分之多少算满仓", 96, 50, 100)]},
+                      ["玉米", "小麦", "土豆", "番茄", "胡萝卜", "卷心菜", "大豆"],
+                      hint="农田界面左上角每种作物下面的白条就是库存，白条满了（约 280 个）就换下一种"),
+                num("full_percent", "白条达到百分之多少算满仓", 96, 50, 100),
+                sw("plant_all_lit", "种子栏里亮着的种子都种", True,
+                   hint="优先级里的都满仓或没种子时，再把种子栏里其它亮着（有数量）的种子也种上，包括活动限时种子")]},
     {"id": "port", "group": "daily", "name": "贸易港口货船", "status": "ready", "handler": "port",
      "interval": 30, "desc": "通过左侧队列打开贸易港口：货船回港就「收货」，再「全部交货」让它出发；要的货不够就跳过那条船。",
      "templates": ["port_shortcut.png", "port_title.png"],
@@ -205,12 +207,9 @@ PAN_SE = [(250, 500), (120, 270)]
 PAN_SW = [(170, 500), (330, 270)]
 PAN_NE = [(330, 230), (110, 560)]
 PAN_NW = [(80, 230), (320, 560)]
-# 农田视图里覆盖整片田的之字形扫动路线
-FIELD_SWEEP = [(20, 560), (390, 560), (390, 520), (20, 520), (20, 480), (390, 480), (390, 440),
-               (20, 440), (20, 400), (390, 400), (390, 360), (20, 360), (40, 320), (370, 320),
-               (330, 280), (80, 280)]
 SEED_TPL = {"小麦": "seed_wheat.png", "玉米": "seed_corn.png", "土豆": "seed_potato.png",
-            "番茄": "seed_tomato.png", "胡萝卜": "seed_carrot.png", "卷心菜": "seed_cabbage.png"}
+            "番茄": "seed_tomato.png", "胡萝卜": "seed_carrot.png", "卷心菜": "seed_cabbage.png",
+            "大豆": "seed_soybean.png"}
 
 
 def close_popups(ctx, limit=6):
@@ -314,6 +313,7 @@ def ensure_map(ctx):
         if not ctx.tap("back.png", timeout=0, after=1.2):
             break
         close_popups(ctx)
+    leave_farm(ctx)                      # 脚本在农田里被停掉再启动时，画面会还停在农田
     leave_world_map(ctx)
 
 
@@ -337,12 +337,14 @@ def leave_world_map(ctx):
 
 def wake_hud(ctx):
     """游戏闲置一会儿会把界面按钮全部隐藏，轻轻拖一下地图就会重新显示。"""
-    ctx.pan((207, 380), (207, 392), steps=3, after=1.5)
+    # 拖动距离太短会被游戏当成点击，误点开装备厂或「农田建造」弹窗，所以要拖够 45 像素
+    ctx.pan((207, 380), (207, 425), steps=6, after=1.5)
 
 
 def tap_forge_shortcut(ctx):
     for i in range(3):
-        if ctx.tap("forge_shortcut.png", timeout=2, threshold=0.7, after=1.5):
+        # 窗口大小变了以后图标会被缩放得有点糊，0.6 仍远高于别的图标（约 0.37）
+        if ctx.tap("forge_shortcut.png", timeout=2, threshold=0.6, after=1.5):
             return True
         ctx.ensure_front()       # 可能被别的窗口挡住了
         ensure_map(ctx)          # 可能还停在别的界面
@@ -568,15 +570,32 @@ def h_breed(ctx, cfg):
     ctx.tap("back.png", timeout=2, after=1.2)
 
 
+def find_water(ctx):
+    """找一块纯海面（没有建筑、田地）的位置，返回窗口像素坐标；找不到返回 None。"""
+    cv2, np = ctx.cv2, ctx.np
+    hsv = cv2.cvtColor(ctx.screen(), cv2.COLOR_BGR2HSV)
+    m = (cv2.inRange(hsv, (100, 95, 110), (112, 215, 225)) > 0).astype(np.float32)
+    m[:135] = 0
+    m[585:] = 0                          # 下面是种子栏
+    m[:, :70] = 0
+    m[:, 345:] = 0
+    dens = cv2.blur(m, (61, 61))
+    _, val, _, loc = cv2.minMaxLoc(dens)
+    return loc if val > 0.93 else None
+
+
 def leave_farm(ctx):
-    """只有在农田视图里（右下角有「自动种植」字样）才点海面退出，避免在地图上误点建筑。"""
-    if ctx.find("farm_marker.png", timeout=0.5, threshold=0.8):
-        ctx.click_at(*WATER, after=1.0)
+    """只有在农田视图里（有「自动种植」字样或种子栏）才点海面退出，避免在地图上误点建筑。"""
+    for _ in range(2):
+        if not (ctx.find("farm_marker.png", timeout=0.5, threshold=0.42)
+                or ctx.find("seed_wheat.png", timeout=0, threshold=0.75)):
+            return
+        ctx.click_at(*(find_water(ctx) or WATER), after=1.2)
 
 
-CROP_ROWS = ["小麦", "玉米", "土豆", "番茄", "胡萝卜", "卷心菜"]   # 农田界面左上角库存列表的顺序
-CROP_ROW_Y = [137, 156, 174, 193, 211, 230]                       # 每行白色库存条所在的高度
-BAR_X0, BAR_W = 15, 36                                            # 白条起点和满格长度（像素）
+CROP_ROWS = ["小麦", "玉米", "土豆", "番茄", "胡萝卜", "卷心菜", "大豆"]   # 农田界面左上角库存列表的顺序
+CROP_ROW_Y = [137, 156, 174, 193, 211, 230, 249]                       # 每行白色库存条所在的高度
+BAR_X0, BAR_W = 15, 38                                            # 白条起点和满格长度（像素）
 
 
 def read_crop_levels(ctx):
@@ -605,7 +624,21 @@ def read_crop_levels(ctx):
     return levels
 
 
-def find_seed(ctx, cfg):
+def seed_greyed(ctx, pt):
+    """种子栏里数量为 0 的种子图标会变成灰色：看图标区域的平均饱和度。"""
+    try:
+        # 窗口大小和基准不一样时要按比例换算，否则量到的是别的位置，灰色种子会被当成有货
+        sx, sy = ctx.win_scale()
+        x, y = int(round((pt[0] - ctx.win.left) / sx)), int(round((pt[1] - ctx.win.top) / sy))
+        img = ctx.screen()
+        reg = img[max(0, y - 18):y + 18, max(0, x - 16):x + 16]
+        sat = ctx.cv2.cvtColor(reg, ctx.cv2.COLOR_BGR2HSV)[..., 1].mean()
+        return sat < 30
+    except Exception:
+        return False
+
+
+def find_seed(ctx, cfg, skip=()):
     """按优先级选种子：跳过已经满仓的作物和种子用完的作物。"""
     order_list = cfg.get("seed_priority") or ["玉米", "小麦", "土豆", "番茄"]
     full = float(cfg.get("full_percent", 96)) / 100
@@ -618,14 +651,56 @@ def find_seed(ctx, cfg):
     if not any(levels.values()):
         ctx.log("没读到左上角的作物库存，这次先不播种", "warn")
         return None, None, "未知"
-    summary = "、".join(f"{n}{int(levels.get(n, 0) * 250)}" for n in order_list)
+    summary = "、".join(f"{n}{int(levels.get(n, 0) * 280)}" for n in order_list)
+    import time as _t
+    nos = ctx.state.setdefault("no_seed", {})
     for name in order_list:
-        if levels.get(name, 0) >= full:
+        if levels.get(name, 0) >= full or name in skip:
             continue
+        if _t.time() - nos.get(name, 0) < 600:
+            continue          # 10 分钟内拖过这种种子却种不上（种子用完了），先换下一种
         seed = ctx.find(SEED_TPL.get(name, ""), timeout=0.8, threshold=0.75)
+        if seed and seed_greyed(ctx, seed):
+            continue          # 种子图标是灰色的 = 这种种子数量为 0
         if seed:
             return seed, name, summary
+    if cfg.get("plant_all_lit", True):
+        for name, pt in lit_seed_slots(ctx):
+            if name in skip or _t.time() - nos.get(name, 0) < 600:
+                continue
+            if name in levels and levels.get(name, 0) >= full:
+                continue          # 认得出的作物，满仓了就不种
+            return pt, name, summary
     return None, None, summary
+
+
+# 种子栏的格子位置（窗口基准 415x794 下的中心点）：每行 6 个，最多 3 行
+SEED_GRID_X = [45, 112, 180, 245, 312, 378]
+SEED_GRID_Y = [636, 694, 752]
+
+
+def lit_seed_slots(ctx):
+    """扫种子栏每个格子：亮着（有颜色、有数量）的种子按从左到右、从上到下返回。
+    认得出的用作物名，认不出的（比如活动限时种子）叫「其他种子 行-列」。
+    灰色 = 数量为 0；深蓝底 = 空格子。"""
+    img = ctx.screen()
+    hsv = ctx.cv2.cvtColor(img, ctx.cv2.COLOR_BGR2HSV)
+    known = {}
+    for name, tpl in SEED_TPL.items():
+        pt = ctx.find(tpl, timeout=0, threshold=0.75)
+        if pt:
+            sx, sy = ctx.win_scale()
+            known[name] = ((pt[0] - ctx.win.left) / sx, (pt[1] - ctx.win.top) / sy)
+    out = []
+    for r, y in enumerate(SEED_GRID_Y):
+        for c, x in enumerate(SEED_GRID_X):
+            reg = hsv[y - 18:y + 18, x - 16:x + 16]
+            sat, val = reg[..., 1].mean(), reg[..., 2].mean()
+            if not (30 <= sat <= 120 and val >= 135):
+                continue
+            name = next((n for n, (kx, ky) in known.items() if abs(kx - x) < 25 and abs(ky - y) < 25), None)
+            out.append((name or f"其他种子{r + 1}-{c + 1}", ctx.to_screen(x, y)))
+    return out
 
 
 WORLD_BTN = (372, 758)     # 主界面右下角「世界」按钮（窗口像素）
@@ -662,40 +737,6 @@ def save_last(ctx, tag):
         pass
 
 
-def field_snapshot(ctx):
-    img = ctx.screen()
-    return ctx.cv2.cvtColor(img[250:590, 0:360], ctx.cv2.COLOR_BGR2GRAY).astype("float32")
-
-
-def field_changed(ctx, before, min_diff=4.0):
-    after = field_snapshot(ctx)
-    if after.shape != before.shape:
-        return True
-    return float(ctx.np.abs(after - before).mean()) >= min_diff
-
-
-def find_ripe(ctx):
-    """在农田视图里找成熟作物（金黄色的小麦穗、玉米棒），返回最密集处的屏幕坐标。"""
-    cv2, np = ctx.cv2, ctx.np
-    img = ctx.screen()
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (18, 150, 200), (30, 255, 255))
-    mask[:250] = 0
-    mask[595:] = 0                       # 下面是种子栏
-    mask[:, 360:] = 0                    # 右边是界面按钮
-    mask[:, :60] = 0                     # 左边是生产队列（装备厂等图标），绝不能点到
-    lab = ctx.find("farm_label.png", timeout=0, threshold=0.8)
-    if lab:                              # 价格牌、作物名、倒计时条也是橙黄色，挖掉
-        lx, ly = lab[0] - ctx.win.left, lab[1] - ctx.win.top
-        mask[max(0, ly - 30):ly + 40, max(0, lx - 40):lx + 160] = 0
-    dens = cv2.blur((mask > 0).astype(np.float32), (31, 31))
-    _, val, _, loc = cv2.minMaxLoc(dens)
-    # 成熟玉米棒夹在绿叶中间，金黄色只占三四成，阈值不能太高（之前 0.45 导致熟玉米一直认不出来）
-    if val < 0.22:
-        return None
-    return ctx.win.left + loc[0], ctx.win.top + loc[1]
-
-
 def find_crops_on_map(ctx):
     """地图视图里找一片作物（绿苗或金黄成熟作物），返回最密集处的屏幕坐标。"""
     cv2, np = ctx.cv2, ctx.np
@@ -715,105 +756,333 @@ def find_crops_on_map(ctx):
 FARM_PLOT_SW = (150, 300)   # 以装备厂为基准往西南拖一下后，农田里一块地的位置（窗口像素）
 
 
-def locate_farm(ctx):
-    """找农田的点击位置：优先用价格牌；价格牌被建造云朵挡住时找成片的作物；
-    田是空的（刚收完）就点固定位置的一块地。"""
-    # 先看当前画面：刚退出农田时镜头就停在农田旁边，不用再去点左侧队列的装备厂
-    ensure_map(ctx)
-    label = ctx.find("farm_label.png", timeout=0.8, threshold=0.85)
-    if label:
-        return (label[0] + 40, label[1] + 70)
-    # 画面里没有，再以装备厂为基准找一次（只点一次装备厂图标）
-    if not go_anchor(ctx):
-        return None
-    for pan in (None, PAN_SW):
-        if pan:
-            ctx.pan(*pan)
-        label = ctx.find("farm_label.png", timeout=0.8, threshold=0.85)
-        if label:
-            return (label[0] + 40, label[1] + 70)
-    pt = find_crops_on_map(ctx)
+def find_farm_label(ctx, timeout=0, threshold=0.85):
+    """农田价格牌：旧模板「金币+37300」；农田升级后价格变成 38300，左边金币常被资源栏挡住，
+    所以再用只有数字「38300」的新模板找，换算成旧模板中心（往左 6 像素）。"""
+    pt = ctx.find("farm_label.png", timeout=timeout, threshold=threshold)
     if pt:
         return pt
-    return ctx.to_screen(*FARM_PLOT_SW)
+    pt = ctx.find("farm_label2.png", timeout=timeout, threshold=threshold)
+    if pt:
+        return (pt[0] - 6, pt[1])
+    return None
+
+
+def find_empty_on_map(ctx):
+    """地图画面里找一块露出来最多的空地，返回它的中心（屏幕坐标）。
+    不能用小块木纹模板：它会匹配到两块田的接缝上，点了没反应。"""
+    cv2, np = ctx.cv2, ctx.np
+    m = brown_mask(ctx, cv2.cvtColor(ctx.screen(), cv2.COLOR_BGR2HSV))
+    m[:255] = 0
+    m[600:] = 0
+    m[:, :60] = 0
+    m[:, 360:] = 0
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    n, _, st, cen = cv2.connectedComponentsWithStats(m)
+    best = None
+    for k in range(1, n):
+        x, y, w, h, area = st[k]
+        if 60 <= w <= 102 and 44 <= h <= 65 and area > 2000 and (best is None or area > best[0]):
+            best = (area, cen[k])
+    if best is None:
+        return None
+    return ctx.to_screen(float(best[1][0]), float(best[1][1]))
+
+
+FARM_AT_ANCHOR = (110, 571)   # 镜头停在装备厂时，左下角那块田的中心（不管种没种东西都在这）
+
+
+def locate_farm(ctx, way=0):
+    """找农田的点击位置。way=0 先看当前画面，没有再回装备厂；1 直接以装备厂定位；2 装备厂往西南拖一下再找。"""
+    ensure_map(ctx)
+    if way == 0:
+        # 刚退出农田时镜头就停在农田旁边，不用再去点左侧队列的装备厂
+        label = find_farm_label(ctx, timeout=0.8, threshold=0.85)
+        if label:
+            return (label[0] + 40, label[1] + 70)
+        plot = find_empty_on_map(ctx)
+        if plot:
+            return plot
+    if not go_anchor(ctx):
+        return None
+    if way < 2:
+        return ctx.to_screen(*FARM_AT_ANCHOR)
+    ctx.pan(*PAN_SW)
+    label = find_farm_label(ctx, timeout=0.8, threshold=0.85)
+    if label:
+        return (label[0] + 40, label[1] + 70)
+    return find_empty_on_map(ctx) or find_crops_on_map(ctx) or ctx.to_screen(*FARM_PLOT_SW)
 
 
 def in_farm_view(ctx):
-    return bool(ctx.find("farm_marker.png", timeout=0.8, threshold=0.65)
+    return bool(ctx.find("farm_marker.png", timeout=0.8, threshold=0.42)
                 or ctx.find("sickle.png", timeout=0, threshold=0.7)
                 or ctx.find("seed_wheat.png", timeout=0, threshold=0.75))
 
 
+# ---- 田块网格 ----
+# 点哪块田，镜头就会把那块田移到画面固定位置 PLOT_C；其余的田按斜方格排在四周。
+PLOT_C = (210, 427)
+PLOT_DX, PLOT_DY = 69, 41.3
+
+
+def brown_mask(ctx, hsv):
+    return ctx.cv2.inRange(hsv, (5, 55, 55), (20, 155, 170))
+
+
+def plot_anchor(ctx, img):
+    """点开的那块田的中心。正常就是 PLOT_C；用完整露出来的空地校准几个像素的误差。"""
+    cv2, np = ctx.cv2, ctx.np
+    m = brown_mask(ctx, cv2.cvtColor(img, cv2.COLOR_BGR2HSV))
+    m[:250] = 0
+    m[600:] = 0
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((9, 9), np.uint8))
+    n, _, st, _ = cv2.connectedComponentsWithStats(m)
+    off = []
+    for x, y, w, h, area in st[1:]:
+        if not (88 <= w <= 102 and 55 <= h <= 65 and area > 3000):
+            continue
+        ex, ey = x + w / 2 - PLOT_C[0], y + h / 2 - PLOT_C[1]
+        u, v = ex / PLOT_DX, ey / PLOT_DY            # u=i-j, v=i+j
+        i, j = round((u + v) / 2), round((v - u) / 2)
+        off.append((ex - (i - j) * PLOT_DX, ey - (i + j) * PLOT_DY))
+    if not off:
+        return PLOT_C
+    dx, dy = np.median(np.array(off), axis=0)
+    return PLOT_C[0] + float(dx), PLOT_C[1] + float(dy)
+
+
+def cell_kind(ctx, hsv, x, y):
+    """一格是什么：empty 空地 / gold 金黄成熟 / red 番茄熟了 / crop 其他作物 / sprout 小苗 / None 不是田。"""
+    cv2 = ctx.cv2
+    x, y = int(round(x)), int(round(y))
+    p = hsv[max(0, y - 11):y + 12, max(0, x - 24):x + 25]
+    if p.size == 0:
+        return None
+    brown = brown_mask(ctx, p).mean() / 255
+    if brown > 0.72:
+        return "empty"
+    q = hsv[max(0, y - 34):y + 14, max(0, x - 30):x + 31]
+    gold = cv2.inRange(q, (18, 150, 200), (30, 255, 255)).mean() / 255
+    green = cv2.inRange(q, (32, 90, 60), (88, 255, 255)).mean() / 255
+    red = (cv2.inRange(q, (0, 170, 150), (6, 255, 255)) | cv2.inRange(q, (174, 170, 150), (180, 255, 255))).mean() / 255
+    if gold > 0.30 or (gold > 0.10 and green > 0.12):
+        return "gold"
+    if red > 0.08 and green > 0.12:
+        return "red"
+    if green > 0.25:
+        return "crop"
+    if brown > 0.30:
+        return "sprout"                      # 刚种下的小苗，还露着泥土
+    return None
+
+
+def edge_x(x):
+    """屏幕边上只露出一半的田，改用露出来的那一半。"""
+    if -12 <= x < 20:
+        return 20
+    if 395 < x <= 427:
+        return 395
+    return x
+
+
+def scan_plots(ctx, farm_view=True, hidden=None, visible=None):
+    """从点开的那块田往四周找相连的田，返回 {(i, j): (x, y, 种类)}，(0, 0) 是点开的那块。
+    hidden 传一个集合进来，会把紧挨着田、但在屏幕外或被界面挡住看不到的格子放进去；
+    visible 同理，放看得到的格子（不管是不是田）。"""
+    img = ctx.screen()
+    hsv = ctx.cv2.cvtColor(img, ctx.cv2.COLOR_BGR2HSV)
+    ax, ay = plot_anchor(ctx, img)
+    # 地图画面左边是生产队列、右边是活动图标，不能点；农田画面没有这些
+    x0, x1 = (14, 400) if farm_view else (78, 342)
+    out, seen, todo = {}, set(), [(0, 0)]
+    while todo:
+        c = todo.pop(0)
+        if c in seen:
+            continue
+        seen.add(c)
+        i, j = c
+        x, y = ax + (i - j) * PLOT_DX, ay + (i + j) * PLOT_DY
+        if farm_view:
+            x = edge_x(x)
+        if not (x0 <= x <= x1 and 262 <= y <= 593):
+            if hidden is not None:
+                hidden.add(c)
+            continue
+        if visible is not None:
+            visible.add(c)
+        kind = cell_kind(ctx, hsv, x, y)
+        if kind:
+            out[c] = (x, y, kind)
+        if kind or c == (0, 0):
+            todo += [(i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)]
+    return out
+
+
+def sweep_points(ctx):
+    """拖动路线：从点开的那块田开始，一圈一圈往外，每一步都走到相邻的田，不跳格。"""
+    ax, ay = plot_anchor(ctx, ctx.screen())
+    path, (i, j) = [(0, 0)], (0, 0)
+    for r in range(1, 5):
+        i, j = i + 1, j                      # 走到外一圈
+        path.append((i, j))
+        for di, dj, n in ((0, 1, 2 * r - 1), (-1, 0, 2 * r), (0, -1, 2 * r), (1, 0, 2 * r)):
+            for _ in range(n):
+                i, j = i + di, j + dj
+                path.append((i, j))
+    pts = []
+    for i, j in path:
+        x, y = edge_x(ax + (i - j) * PLOT_DX), ay + (i + j) * PLOT_DY
+        if 14 <= x <= 400 and 258 <= y <= 593:   # 再往下是种子栏
+            pts.append((x, y))
+    return pts
+
+
 def h_plant(ctx, cfg):
-    """点进农田：出现镰刀就收割，出现种子栏就播种，反复几次直到两样都做完。"""
-    pt = locate_farm(ctx)
-    if pt:
-        ctx.click(*pt)
-        ctx.sleep(1.8)
-    if not pt or not in_farm_view(ctx):
-        # 游戏偶尔会卡住不显示农田，去世界地图转一圈再回来就好了
-        ctx.log("没能进入农田界面，去世界地图切换一下刷新画面")
-        refresh_via_world(ctx)
-        pt = locate_farm(ctx)
+    """点进农田：先收熟的，再种空地；每次都从点开的那块田起手，拖完检查有没有漏的，漏了就点漏的那块再来。"""
+    import time as _t
+    entered = False
+    for way in (0, 1, 2, 1):
+        if way == 1 and entered is None:
+            # 游戏偶尔会卡住不显示农田，去世界地图转一圈再回来就好了
+            ctx.log("没能进入农田界面，去世界地图切换一下刷新画面")
+            refresh_via_world(ctx)
+        pt = locate_farm(ctx, way)
         if pt:
             ctx.click(*pt)
             ctx.sleep(1.8)
-        if not pt or not in_farm_view(ctx):
-            ctx.log(f"刷新后还是进不了农田，截图 {ctx.save_debug('farm_view')}", "warn")
-            ensure_map(ctx)
-            return
-    save_last(ctx, "farm_enter")
-    done = {"harvest": 0, "plant": 0}
-    for _ in range(8):
-        sickle = ctx.find("sickle.png", timeout=1, threshold=0.7)
-        if not sickle and done["harvest"] < 3:
-            ripe = find_ripe(ctx)            # 点到的是没熟的地时不会出镰刀，改点金黄色的成熟作物
-            if ripe:
-                ctx.click(*ripe)
-                ctx.sleep(1.5)
-                sickle = ctx.find("sickle.png", timeout=1, threshold=0.7)
-        if sickle and done["harvest"] < 3:
-            ctx.drag_from(sickle, FIELD_SWEEP, step_time=0.15, after=1.5)
-            ctx.log("用镰刀收割了一遍（满仓的作物也照样收）")
-            done["harvest"] += 1
-        else:
-            seed, name, summary = find_seed(ctx, cfg)
-            if not seed and done["plant"] < 4:
-                # 种子栏没出来：直接点一块空地再找一次（收割后常停在作物详情上）
-                empty = ctx.find("empty_plot.png", timeout=0.8, threshold=0.75)
-                if empty:
-                    ctx.click(*empty)
-                    ctx.sleep(1.5)
-                    seed, name, summary = find_seed(ctx, cfg)
-                if not seed and done["harvest"] and not done["plant"]:
-                    ctx.log(f"没看到种子栏，截图 {ctx.save_debug('no_seedbar')}", "warn")
-            if seed and done["plant"] < 4:
-                save_last(ctx, "plant_last")      # 只保留最近一张，方便排查
-                ctx.drag_from(seed, FIELD_SWEEP, step_time=0.15, after=1.5)
-                ctx.log(f"拖动{name}种子播种了一遍（库存约：{summary}）")
-                done["plant"] += 1
-            else:
-                if done["plant"] == 0 and ctx.find("seed_wheat.png", timeout=0, threshold=0.75):
-                    ctx.log(f"优先级里的作物都满仓或没种子了，不播种（库存约：{summary}）", "warn")
+            if in_farm_view(ctx):
+                entered = True
                 break
+        if way == 2:
+            entered = None
+    if not entered:
+        ctx.log(f"刷新后还是进不了农田，截图 {ctx.save_debug('farm_view')}", "warn")
+        ensure_map(ctx)
+        return
+    save_last(ctx, "farm_enter")
+
+    harvest = plant = opens = 0
+    probed = []                 # 点过但没出镰刀（没熟）的作物颜色，同样的不再点
+    pos = [0, 0]                # 现在点开的是哪块田（以最初点开的那块为原点）
+    seen = set()                # 已经看清楚过的格子
+    pending = {}                # 紧挨着田、还没看清的格子 -> 已经试着去看过几次
+    moves = 0
+    skip = set()                # 这一趟里拖了却一块都没种上的种子，先换别的种
+    cells = {}
+    no_seed = False
+
+    def open_cell(c, cell):
+        pos[0] += c[0]
+        pos[1] += c[1]
+        ctx.click(*ctx.to_screen(cell[0], cell[1]))
+        ctx.sleep(1.6)
+
+    def colour(cell):
+        x, y = int(cell[0]), int(cell[1])
+        img = ctx.screen()
+        return img[max(0, y - 30):y + 12, max(0, x - 28):x + 29].reshape(-1, 3).mean(axis=0)
+
+    for _ in range(30):
         close_popups(ctx)
-        # 再进一次农田，看还有没有要收割或播种的：优先用价格牌定位（收割后游戏常会退回地图）
-        ctx.sleep(1.0)
-        lab = ctx.find("farm_label.png", timeout=0.5, threshold=0.85)
-        if lab:
-            nxt = (lab[0] + 40, lab[1] + 70)
-        else:
-            leave_farm(ctx)
-            nxt = locate_farm(ctx)
-        if not nxt:
+        sickle = ctx.find("sickle.png", timeout=0.8, threshold=0.7)
+        if sickle and harvest < 6:
+            save_last(ctx, "harvest_last")
+            ctx.sweep_from(sickle, sweep_points(ctx), after=1.8)
+            harvest += 1
+            seen.clear()
+            pending.clear()                     # 收完田变了样，屏幕外的要重新看
+            ctx.log(f"用镰刀收割了第 {harvest} 遍（从点开的那块田开始，满仓的作物也照样收）")
+            continue
+
+        view = in_farm_view(ctx)
+        hidden, visible = set(), set()
+        cells = scan_plots(ctx, view, hidden, visible)
+        # 看到了但还没处理的（空地、熟的）也算没看完，免得镜头挪走后忘了回来
+        undone = {c for c, cell in cells.items() if cell[2] in (("gold", "red") if no_seed else ("empty", "gold", "red"))}
+        seen |= {(pos[0] + i, pos[1] + j) for i, j in visible - undone}
+        for i, j in hidden | undone:
+            pending.setdefault((pos[0] + i, pos[1] + j), 0)
+        near = sorted(cells.items(), key=lambda kv: abs(kv[1][0] - PLOT_C[0]) + abs(kv[1][1] - PLOT_C[1]))
+
+        # 1. 还有熟的没收：点开它（镜头会移过去），下一轮从它开始收
+        if harvest < 6 and len(probed) < 4:
+            rank = {"gold": 0, "red": 1, "crop": 2}
+            target = None
+            for c, cell in sorted(near, key=lambda kv: rank.get(kv[1][2], 9)):
+                if cell[2] not in rank:
+                    continue
+                col = colour(cell)
+                if c == (0, 0) and view:
+                    probed.append(col)       # 已经点开着，没出镰刀 = 没熟
+                    continue
+                if any(abs(col - p).max() < 14 for p in probed):
+                    continue
+                target = (c, cell, col)
+                break
+            if target:
+                open_cell(*target[:2])
+                if not ctx.find("sickle.png", timeout=1, threshold=0.7):
+                    probed.append(target[2])
+                continue
+
+        # 2. 还有空地：从空地起手播种
+        empty = [(c, cell) for c, cell in near if cell[2] == "empty"]
+        if empty and plant < 8 and not no_seed:
+            bar = view and ctx.find("seed_wheat.png", timeout=0.5, threshold=0.75)
+            if not bar or empty[0][0] != (0, 0):
+                if opens >= 8:
+                    ctx.log(f"点了空地但种子栏没出来，截图 {ctx.save_debug('no_seedbar')}", "warn")
+                    break
+                opens += 1
+                open_cell(*empty[0])
+                continue
+            seed, name, summary = find_seed(ctx, cfg, skip)
+            if not seed:
+                ctx.log(f"还有 {len(empty)} 块空地，但优先级里的作物都满仓或没种子了（库存约：{summary}）", "warn")
+                no_seed = True
+                continue
+            save_last(ctx, "plant_last")
+            ctx.sweep_from(seed, sweep_points(ctx), after=1.8)
+            plant += 1
+            hidden, visible = set(), set()
+            after = scan_plots(ctx, True, hidden, visible)
+            # 这次没拖到的（屏幕外的）田，之前看到的空地可能还空着，要重新看
+            seen = {(pos[0] + i, pos[1] + j) for i, j in visible if after.get((i, j), (0, 0, ""))[2] != "empty"}
+            pending = {(pos[0] + i, pos[1] + j): 0 for i, j in hidden}
+            left = sum(1 for c, _cell in empty if after.get(c, (0, 0, ""))[2] == "empty")
+            ctx.log(f"播种{name}：{len(empty)} 块空地种上 {len(empty) - left} 块（库存约：{summary}）")
+            if left == len(empty):
+                skip.add(name)               # 剩下的空地马上换下一种，不干等
+                ctx.state.setdefault("no_seed", {})[name] = _t.time()
+                ctx.log(f"{name}种子一块都没种上，先改种下一种，截图 {ctx.save_debug('plant_fail')}", "warn")
+            continue
+
+        # 3. 眼前的都处理完了：田可能伸到屏幕外或被种子栏挡住，点边上的田把镜头挪过去再看一遍
+        todo = [p for p, n in pending.items() if p not in seen and n < 2]
+        best = None
+        for p in todo:
+            for c, cell in near:
+                d = abs(pos[0] + c[0] - p[0]) + abs(pos[1] + c[1] - p[1])
+                if c != (0, 0) and (best is None or d < best[0]):
+                    best = (d, p, c, cell)
+        if not best or moves >= 10:
             break
-        ctx.click(*nxt)
-        ctx.sleep(1.8)
-    if done["harvest"] and not done["plant"]:
-        ctx.log(f"收割后没能补种，截图 {ctx.save_debug('after_harvest')}", "warn")
+        moves += 1
+        _, p, c, cell = best
+        pending[p] += 1
+        open_cell(c, cell)
+
+    left = sum(1 for cell in cells.values() if cell[2] == "empty")
+    if harvest or plant:
+        ctx.log(f"农田处理完：收割 {harvest} 遍、播种 {plant} 遍，画面里还剩 {left} 块空地")
+    if left and not no_seed:
+        ctx.log(f"还有 {left} 块空地没种上，截图 {ctx.save_debug('after_harvest')}", "warn")
     leave_farm(ctx)
     ensure_map(ctx)
-    if not done["harvest"] and not done["plant"]:
+    if not harvest and not plant and not left:
         ctx.log("田里的作物还在生长，本轮不操作")
 
 

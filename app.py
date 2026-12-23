@@ -275,7 +275,24 @@ def set_dpi_aware():
             pass
 
 
+def disable_quickedit():
+    """关掉命令行窗口的「快速编辑」：否则在窗口里点一下就会进入「选择」状态，脚本整个卡住。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-10)          # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            # 去掉 ENABLE_QUICK_EDIT_MODE(0x40)，保留 ENABLE_EXTENDED_FLAGS(0x80)
+            k.SetConsoleMode(h, (mode.value & ~0x0040) | 0x0080)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
+    disable_quickedit()
     set_dpi_aware()
     if "--grab" in sys.argv:
         import time
